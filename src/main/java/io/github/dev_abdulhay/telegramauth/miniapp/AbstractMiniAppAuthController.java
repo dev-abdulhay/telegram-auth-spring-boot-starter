@@ -9,10 +9,14 @@ import io.github.dev_abdulhay.telegramauth.entity.BaseAuthSession;
 import io.github.dev_abdulhay.telegramauth.entity.BaseTelegramUser;
 import io.github.dev_abdulhay.telegramauth.miniapp.MiniAppInitDataException.Reason;
 import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppMeResponse;
+import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppPhoneRequest;
+import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppPhoneResponse;
 import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppSessionRequest;
 import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppSessionResponse;
 import io.github.dev_abdulhay.telegramauth.service.AbstractSessionService;
 import io.github.dev_abdulhay.telegramauth.service.AbstractTelegramUserService;
+import io.github.dev_abdulhay.telegramauth.service.AuthEvent;
+import io.github.dev_abdulhay.telegramauth.service.AuthEventBus;
 import io.github.dev_abdulhay.telegramauth.web.ClientIps;
 import io.github.dev_abdulhay.telegramauth.whitelabel.TenantBotRegistry;
 import jakarta.servlet.http.HttpServletRequest;
@@ -25,9 +29,15 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.context.request.async.DeferredResult;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * Mini App REST surface, generic over the host's user/session subtypes. NOT a
@@ -54,6 +64,9 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
     protected final TelegramMiniAppProperties properties;
     protected final MiniAppInitDataValidator validator = new MiniAppInitDataValidator();
     protected final MiniAppBotResolver<U, S> bots;
+
+    /** Open {@code /miniapp/phone/wait} requests per {@code phone:<bot>:<user>} key. */
+    private final ConcurrentHashMap<String, Integer> waiters = new ConcurrentHashMap<>();
 
     protected AbstractMiniAppAuthController(AbstractSessionService<U, S> sessionService,
                                             AbstractTelegramUserService<U> userService,
@@ -133,8 +146,95 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
     @GetMapping("/miniapp/me")
     public MiniAppMeResponse me(HttpServletRequest req) {
         Authed<U, S> a = authenticate(req, properties.getRequestTtl());
-        String phone = userService.findByTelegramId(a.telegramId()).map(BaseTelegramUser::getPhone).orElse(null);
+        U user = userService.findByTelegramId(a.telegramId()).orElse(null);
+        if (isBlocked(user)) {
+            throw blocked();
+        }
+        String phone = user == null ? null : user.getPhone();
         return new MiniAppMeResponse(a.telegramId(), !isBlank(phone), isBlank(phone) ? null : phone);
+    }
+
+    /**
+     * Fast path: the signed contact {@code Telegram.WebApp.requestContact} hands the
+     * page. That callback shape is not documented by Telegram, so a client must fall
+     * back to {@code /miniapp/phone/wait} on any non-200.
+     */
+    @PostMapping("/miniapp/phone")
+    public MiniAppPhoneResponse phone(@RequestBody(required = false) MiniAppPhoneRequest body,
+                                      HttpServletRequest req) {
+        Authed<U, S> a = authenticate(req, properties.getRequestTtl());
+        MiniAppContact contact = validator.validateContact(
+                body == null ? null : body.contact(), a.bot().token(), properties.getRequestTtl());
+        if (contact.userId() != a.telegramId()) {
+            throw new MiniAppHttpException(HttpStatus.FORBIDDEN, Map.of("error", "contact_not_own"));
+        }
+        if (isBlocked(userService.findByTelegramId(a.telegramId()).orElse(null))) {
+            throw blocked();
+        }
+        registerFrom(a.data().user(), contact.phone());
+        MiniAppEvents.publishAfterCommit(a.bot().module().getBus(), a.bot().phoneKey(a.telegramId()),
+                AuthEvent.phoneLinked(contact.phone()));
+        return new MiniAppPhoneResponse(true, contact.phone());
+    }
+
+    /**
+     * Guaranteed path: waits until the user's phone is known, typically because
+     * they sent their contact to the bot. JVM-local like {@code /session/{token}/poll}:
+     * with several replicas, the contact and the wait must land on the same one.
+     */
+    @GetMapping("/miniapp/phone/wait")
+    public DeferredResult<ResponseEntity<MiniAppPhoneResponse>> waitForPhone(
+            @RequestParam(defaultValue = "15") long timeout, HttpServletRequest req) {
+        Authed<U, S> a = authenticate(req, properties.getRequestTtl());
+        long telegramId = a.telegramId();
+        U user = userService.findByTelegramId(telegramId).orElse(null);
+        if (isBlocked(user)) {
+            throw blocked();
+        }
+        String known = phoneOf(user);
+        if (known != null) {
+            return immediate(ResponseEntity.ok(new MiniAppPhoneResponse(true, known)));
+        }
+        String key = a.bot().phoneKey(telegramId);
+        if (!acquireWaitSlot(key)) {
+            return immediate(ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).build());
+        }
+
+        long maxSeconds = Math.max(1, properties.getPhoneWaitMaxTimeout().toSeconds());
+        long seconds = Math.max(1, Math.min(timeout, maxSeconds));
+        DeferredResult<ResponseEntity<MiniAppPhoneResponse>> result = new DeferredResult<>(seconds * 1000);
+        AuthEventBus bus = a.bot().module().getBus();
+        AtomicBoolean released = new AtomicBoolean();
+        // one named listener, so unsubscribe removes exactly what subscribe added
+        AtomicReference<Consumer<AuthEvent>> listener = new AtomicReference<>();
+        // runs exactly once, whichever way the wait ends: event, timeout, error or completion
+        Runnable cleanup = () -> {
+            if (released.compareAndSet(false, true)) {
+                bus.unsubscribe(key, listener.get());
+                releaseWaitSlot(key);
+            }
+        };
+        listener.set(ev -> {
+            if (ev.type() == AuthEvent.Type.PHONE_LINKED) {
+                result.setResult(ResponseEntity.ok(
+                        new MiniAppPhoneResponse(true, String.valueOf(ev.payload().get("phone")))));
+                cleanup.run();
+            }
+        });
+        result.onTimeout(() -> {
+            result.setResult(ResponseEntity.ok(new MiniAppPhoneResponse(false, null)));
+            cleanup.run();
+        });
+        result.onError(t -> cleanup.run());
+        result.onCompletion(cleanup);
+        bus.subscribe(key, listener.get());
+
+        // Re-check AFTER subscribing: a contact saved in between is caught from the DB.
+        String late = phoneOf(userService.findByTelegramId(telegramId).orElse(null));
+        if (late != null && result.setResult(ResponseEntity.ok(new MiniAppPhoneResponse(true, late)))) {
+            cleanup.run();
+        }
+        return result;
     }
 
     @ExceptionHandler(MiniAppInitDataException.class)
@@ -184,6 +284,33 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
     private U registerFrom(TelegramUserInfo u, String phone) {
         return userService.register(u.telegramId(), phone, u.firstName(), u.lastName(), u.username(),
                 u.languageCode() == null ? "uz" : u.languageCode());
+    }
+
+    private static String phoneOf(BaseTelegramUser user) {
+        return user == null || isBlank(user.getPhone()) ? null : user.getPhone();
+    }
+
+    private boolean acquireWaitSlot(String key) {
+        int[] now = new int[1];
+        waiters.compute(key, (k, v) -> {
+            now[0] = (v == null ? 0 : v) + 1;
+            return now[0];
+        });
+        if (now[0] > properties.getPhoneWaitMaxConcurrent()) {
+            releaseWaitSlot(key);
+            return false;
+        }
+        return true;
+    }
+
+    private void releaseWaitSlot(String key) {
+        waiters.computeIfPresent(key, (k, v) -> v <= 1 ? null : v - 1);
+    }
+
+    private static <T> DeferredResult<T> immediate(T value) {
+        DeferredResult<T> dr = new DeferredResult<>();
+        dr.setResult(value);
+        return dr;
     }
 
     private static TelegramUserInfo infoOf(BaseTelegramUser user) {
