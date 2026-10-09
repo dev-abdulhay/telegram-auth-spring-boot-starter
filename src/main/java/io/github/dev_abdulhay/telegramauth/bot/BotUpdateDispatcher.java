@@ -16,7 +16,7 @@ import java.util.function.Predicate;
  * top-level {@code Update} field, checked before anything nested in
  * {@code message}), then the {@code callback_query} handler, then — for
  * {@code /start} only — the start-payload routes, then the command registry,
- * then the {@code contact} handler, then the text handler, then the module
+ * then the {@code contact} handler (or, when none is claimed, the module's standalone contact handler), then the text handler, then the module
  * fallback. Handlers receive the full update {@link JsonNode}.
  *
  * <p>An unregistered {@code /command} reaches the <em>text</em> handler, not the
@@ -109,6 +109,9 @@ public class BotUpdateDispatcher {
         }
         if (message.has("contact")) {
             Consumer<JsonNode> handler = module.getContactHandler();
+            if (handler == null) {
+                handler = module.getStandaloneContactHandler();
+            }
             invoke(handler != null ? handler : module.getFallback(), update);
             return;
         }

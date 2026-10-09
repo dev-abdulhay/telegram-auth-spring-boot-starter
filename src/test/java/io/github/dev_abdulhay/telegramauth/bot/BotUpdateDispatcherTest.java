@@ -223,4 +223,36 @@ class BotUpdateDispatcherTest {
         assertThat(d.dispatch("{\"ok\":true,\"result\":[{\"update_id\":15,"
                 + "\"message\":{\"text\":\"/start mb_abc\",\"chat\":{\"id\":5}}}]}")).isEqualTo(15);
     }
+
+    @Test
+    void contactWithNoClaimedSlotGoesToTheStandaloneHandlerBeforeTheFallback() {
+        TelegramBotModule m = module();
+        AtomicReference<JsonNode> standalone = new AtomicReference<>();
+        AtomicReference<JsonNode> fb = new AtomicReference<>();
+        m.setStandaloneContactHandler(standalone::set);
+        m.fallback(fb::set);
+        BotUpdateDispatcher d = new BotUpdateDispatcher(m);
+
+        String json = "{\"ok\":true,\"result\":[{\"update_id\":9,"
+                + "\"message\":{\"chat\":{\"id\":5},\"contact\":{\"user_id\":5,\"phone_number\":\"+998\"}}}]}";
+        assertThat(d.dispatch(json)).isEqualTo(9);
+        assertThat(standalone.get()).isNotNull();
+        assertThat(fb.get()).isNull();
+    }
+
+    @Test
+    void aClaimedContactSlotStillWinsOverTheStandaloneHandler() {
+        TelegramBotModule m = module();
+        AtomicReference<JsonNode> claimed = new AtomicReference<>();
+        AtomicReference<JsonNode> standalone = new AtomicReference<>();
+        m.onContact(claimed::set);
+        m.setStandaloneContactHandler(standalone::set);
+        BotUpdateDispatcher d = new BotUpdateDispatcher(m);
+
+        String json = "{\"ok\":true,\"result\":[{\"update_id\":10,"
+                + "\"message\":{\"chat\":{\"id\":5},\"contact\":{\"user_id\":5,\"phone_number\":\"+998\"}}}]}";
+        d.dispatch(json);
+        assertThat(claimed.get()).isNotNull();
+        assertThat(standalone.get()).isNull();
+    }
 }

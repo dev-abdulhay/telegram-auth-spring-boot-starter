@@ -45,6 +45,7 @@ public final class TelegramBotModule {
     private volatile Consumer<JsonNode> fallback;
     private volatile Consumer<JsonNode> callbackHandler;
     private volatile Consumer<JsonNode> contactHandler;
+    private volatile Consumer<JsonNode> standaloneContactHandler;
     private volatile Consumer<JsonNode> textHandler;
     private volatile Consumer<JsonNode> managedBotHandler;
     private volatile DefaultAuthFlow.Options flowOptions;
@@ -184,6 +185,20 @@ public final class TelegramBotModule {
 
     /** Options of the wired {@link DefaultAuthFlow}, or {@code null} when none is wired. */
     public DefaultAuthFlow.Options getFlowOptions() { return flowOptions; }
+
+    /**
+     * SPI for the Mini App layer: receives {@code contact} messages that arrive
+     * with no login in progress. Deliberately <b>not</b> a slot claim — the
+     * dispatcher tries the claimed {@link #onContact(Consumer)} handler first, and
+     * {@code DefaultAuthFlow} forwards contacts it does not own here before its
+     * fallback, so wiring order between the flow and the Mini App layer never
+     * matters. A host that claimed {@code onContact} itself keeps every contact and
+     * may forward to {@link #getStandaloneContactHandler()} on its own.
+     * The last registration wins.
+     */
+    public void setStandaloneContactHandler(Consumer<JsonNode> handler) { this.standaloneContactHandler = handler; }
+
+    public Consumer<JsonNode> getStandaloneContactHandler() { return standaloneContactHandler; }
 
     private static Consumer<JsonNode> claimSlot(String slot, Consumer<JsonNode> current, Consumer<JsonNode> handler) {
         if (current != null && current != handler) {

@@ -4,7 +4,8 @@ import java.util.Map;
 
 /**
  * Built-in bot texts for {@link DefaultAuthFlow} and
- * {@code io.github.dev_abdulhay.telegramauth.managedbots.ManagedBotIntentFlow} in
+ * {@code io.github.dev_abdulhay.telegramauth.managedbots.ManagedBotIntentFlow} and
+ * {@code io.github.dev_abdulhay.telegramauth.miniapp.StandaloneContactHandler} in
  * three languages ({@code uz} default, {@code ru}, {@code en}), resolved from the
  * Telegram {@code from.language_code}. Hosts customise wording by overriding
  * each flow's own {@code msg(Key, String)}.
@@ -44,7 +45,9 @@ public final class FlowMessages {
         /** Label of the inline URL button that opens Telegram's bot-creation dialog. */
         BTN_CREATE_BOT,
         INTENT_OTHER_OWNER,
-        INTENT_ALREADY_DONE
+        INTENT_ALREADY_DONE,
+        /** Sent by the Mini App layer when a contact arrives with no login in progress. */
+        MINI_APP_CONTACT_SAVED
     }
 
     private static final Map<Key, Map<String, String>> TEXTS = Map.ofEntries(
@@ -154,7 +157,11 @@ public final class FlowMessages {
             Map.entry(Key.INTENT_ALREADY_DONE, Map.of(
                     "uz", "Bu havola bo'yicha bot allaqachon yaratilgan.",
                     "ru", "Бот по этой ссылке уже создан.",
-                    "en", "The bot for this link has already been created.")));
+                    "en", "The bot for this link has already been created.")),
+            Map.entry(Key.MINI_APP_CONTACT_SAVED, Map.of(
+                    "uz", "Raqamingiz saqlandi. Ilovaga qayting.",
+                    "ru", "Номер сохранён. Вернитесь в приложение.",
+                    "en", "Your number is saved. Return to the app.")));
 
     private FlowMessages() {
     }

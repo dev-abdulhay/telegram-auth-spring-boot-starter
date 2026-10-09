@@ -327,8 +327,14 @@ public class DefaultAuthFlow<U extends BaseTelegramUser, S extends BaseAuthSessi
 
         Pending pending = pendingLogins.get(userId);
         if (pending == null) {
-            log.debug("contact with no login in progress, userId={} — passing to fallback", userId);
-            delegateToFallback(update);
+            Consumer<JsonNode> standalone = module.getStandaloneContactHandler();
+            if (standalone != null) {
+                log.debug("contact with no login in progress, userId={} — passing to the standalone contact handler", userId);
+                standalone.accept(update);
+            } else {
+                log.debug("contact with no login in progress, userId={} — passing to fallback", userId);
+                delegateToFallback(update);
+            }
             return;
         }
 
