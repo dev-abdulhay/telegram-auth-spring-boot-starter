@@ -3,6 +3,7 @@ package io.github.dev_abdulhay.telegramauth.bot;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.dev_abdulhay.telegramauth.api.TelegramAuthApproveHandler;
 import io.github.dev_abdulhay.telegramauth.api.dto.AuthApproveResult;
+import io.github.dev_abdulhay.telegramauth.flow.DefaultAuthFlow;
 import io.github.dev_abdulhay.telegramauth.security.ConfirmCode;
 import io.github.dev_abdulhay.telegramauth.security.ConfirmCodeGenerator;
 import io.github.dev_abdulhay.telegramauth.service.AuthEventBus;
@@ -46,6 +47,7 @@ public final class TelegramBotModule {
     private volatile Consumer<JsonNode> contactHandler;
     private volatile Consumer<JsonNode> textHandler;
     private volatile Consumer<JsonNode> managedBotHandler;
+    private volatile DefaultAuthFlow.Options flowOptions;
 
     private TelegramBotModule(Builder b) {
         this.botToken = b.botToken;
@@ -172,6 +174,16 @@ public final class TelegramBotModule {
     }
 
     public Consumer<JsonNode> getManagedBotHandler() { return managedBotHandler; }
+
+    /**
+     * Records the options of the {@link DefaultAuthFlow} wired to this module.
+     * Called by the flow's constructor; read by the Mini App layer so it applies
+     * the same {@code requireContact} / {@code codeConfirmation} rules as the bot.
+     */
+    public void setFlowOptions(DefaultAuthFlow.Options options) { this.flowOptions = options; }
+
+    /** Options of the wired {@link DefaultAuthFlow}, or {@code null} when none is wired. */
+    public DefaultAuthFlow.Options getFlowOptions() { return flowOptions; }
 
     private static Consumer<JsonNode> claimSlot(String slot, Consumer<JsonNode> current, Consumer<JsonNode> handler) {
         if (current != null && current != handler) {

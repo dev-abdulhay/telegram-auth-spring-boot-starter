@@ -16,16 +16,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.EnumSet;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 
 /**
@@ -220,6 +217,7 @@ public class DefaultAuthFlow<U extends BaseTelegramUser, S extends BaseAuthSessi
     protected final AbstractSessionService<U, S> sessionService;
     protected final TelegramBotModule module;
     protected final Options options;
+    private final ConfirmCodeChallenge challenge;
 
     /**
      * telegram user id → in-flight login; correlates the contact, approval and
@@ -255,6 +253,8 @@ public class DefaultAuthFlow<U extends BaseTelegramUser, S extends BaseAuthSessi
         this.sessionService = sessionService;
         this.module = module;
         this.options = options;
+        this.challenge = new ConfirmCodeChallenge(module.getConfirmCodeGenerator());
+        module.setFlowOptions(options);
         this.codeStrikes = new CodeStrikeTracker(
                 options.codeCooldown(), options.codeCooldownMax(), options.codeCooldownThreshold());
         module.command("/start", this::onStart);
@@ -593,7 +593,7 @@ public class DefaultAuthFlow<U extends BaseTelegramUser, S extends BaseAuthSessi
 
     /** Sends (or re-sends) the code question with a freshly shuffled keyboard. */
     protected void sendCodePrompt(long userId, String rawToken, String lang, S detailsOf) {
-        int realCode = module.getConfirmCodeGenerator().codeFor(sessionService.hash(rawToken));
+        int realCode = challenge.codeFor(sessionService.hash(rawToken));
         StringBuilder text = new StringBuilder(msg(
                 options.codeConfirmation() == CodeConfirmation.TYPED
                         ? Key.CODE_PROMPT_TYPED : Key.CODE_PROMPT_BUTTON, lang));
@@ -627,7 +627,7 @@ public class DefaultAuthFlow<U extends BaseTelegramUser, S extends BaseAuthSessi
             return msg(Key.ACCESS_DENIED, lang);
         }
 
-        if (guess == module.getConfirmCodeGenerator().codeFor(hash)) {
+        if (challenge.check(hash, guess)) {
             U user = registerFrom(userId, from, phoneOf(userId, rawToken));
             boolean ok = sessionService.approve(hash, user);
             clearPending(userId, rawToken);
@@ -668,15 +668,7 @@ public class DefaultAuthFlow<U extends BaseTelegramUser, S extends BaseAuthSessi
      * having read the browser.
      */
     protected List<Integer> codeChoices(int realCode, int count) {
-        LinkedHashSet<Integer> choices = new LinkedHashSet<>();
-        choices.add(realCode);
-        ThreadLocalRandom rnd = ThreadLocalRandom.current();
-        while (choices.size() < count) {
-            choices.add(rnd.nextInt(100));
-        }
-        List<Integer> shuffled = new ArrayList<>(choices);
-        Collections.shuffle(shuffled, rnd);
-        return shuffled;
+        return ConfirmCodeChallenge.choices(realCode, count);
     }
 
     /** How a code is rendered on buttons and compared as {@code callback_data}. */
