@@ -269,11 +269,11 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
         if (isBlocked(user)) {
             throw blocked();
         }
+        checkCooldown(bot, a.telegramId());
         DefaultAuthFlow.Options options = bot.flowOptions();
         if (options.requireContact() && isBlank(user.getPhone())) {
             throw new MiniAppHttpException(HttpStatus.CONFLICT, Map.of("status", "PHONE_REQUIRED"));
         }
-        checkCooldown(bot, a.telegramId());
 
         String hash = bot.sessions().hash(token);
         if (options.codeConfirmation() == CodeConfirmation.OFF) {
@@ -316,10 +316,19 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
         U user = userService.findByTelegramId(a.telegramId()).orElseThrow(AbstractMiniAppAuthController::gone);
         if (isBlocked(user)) {
             claims.close(hash);
+            bot.sessions().reject(hash);
             throw blocked();
         }
         checkCooldown(bot, a.telegramId());
 
+        // The attempt is reserved BEFORE the code is checked, atomically: concurrent
+        // guesses cannot exceed the limit, and only the one that exhausts it strikes.
+        DefaultAuthFlow.Options options = bot.flowOptions();
+        int max = options.effectiveMaxCodeAttempts();
+        int used = claims.reserveAttempt(hash, a.telegramId(), max);
+        if (used < 0) {
+            throw gone();
+        }
         if (challengeFor(bot).check(hash, body.code())) {
             approveOrFail(bot, hash, user);
             claims.close(hash);
@@ -327,12 +336,13 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
             return ResponseEntity.ok(MiniAppClaimResponse.approved());
         }
 
-        int max = bot.flowOptions().effectiveMaxCodeAttempts();
-        int used = claims.recordWrongGuess(hash);
         log.warn("wrong Mini App confirmation code from telegramId={} ({} of {} attempts used) — possible phishing",
                 a.telegramId(), used, max);
         if (max - used > 0) {
-            return ResponseEntity.unprocessableEntity().body(MiniAppClaimResponse.wrongCode(max - used));
+            List<Integer> choices = options.codeConfirmation() == CodeConfirmation.BUTTON
+                    ? challengeFor(bot).choices(hash, options.codeButtons())
+                    : List.of();
+            return ResponseEntity.unprocessableEntity().body(MiniAppClaimResponse.wrongCode(max - used, choices));
         }
         bot.sessions().reject(hash);
         claims.close(hash);

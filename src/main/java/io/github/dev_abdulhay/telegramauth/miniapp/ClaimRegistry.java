@@ -39,11 +39,22 @@ final class ClaimRegistry {
         return c;
     }
 
-    /** @return attempts used including this one; {@code 0} when no claim exists */
-    int recordWrongGuess(String tokenHash) {
-        Claim updated = claims.computeIfPresent(tokenHash,
-                (k, c) -> new Claim(c.telegramId(), c.used() + 1, c.expiresAt()));
-        return updated == null ? 0 : updated.used();
+    /**
+     * Atomically spends one attempt for {@code telegramId}'s claim.
+     *
+     * @return attempts used including this one; {@code -1} when there is no live claim,
+     *         it belongs to another account, or its attempts are already spent
+     */
+    int reserveAttempt(String tokenHash, long telegramId, int max) {
+        int[] result = {-1};
+        claims.computeIfPresent(tokenHash, (k, c) -> {
+            if (c.telegramId() != telegramId || c.used() >= max || c.expiresAt().isBefore(Instant.now())) {
+                return c;
+            }
+            result[0] = c.used() + 1;
+            return new Claim(c.telegramId(), c.used() + 1, c.expiresAt());
+        });
+        return result[0];
     }
 
     void close(String tokenHash) {

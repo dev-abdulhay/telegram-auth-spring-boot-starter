@@ -10,7 +10,10 @@ import io.github.dev_abdulhay.telegramauth.flow.CodeConfirmation;
 import io.github.dev_abdulhay.telegramauth.flow.DefaultAuthFlow;
 import io.github.dev_abdulhay.telegramauth.security.ConfirmCode;
 import io.github.dev_abdulhay.telegramauth.service.AuthEvent;
+import ch.qos.logback.classic.Level;
+import io.github.dev_abdulhay.telegramauth.service.AbstractSessionService;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MvcResult;
 
@@ -19,6 +22,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.time.Duration;
 
 import static io.github.dev_abdulhay.telegramauth.miniapp.MiniAppHarness.JSON;
 import static io.github.dev_abdulhay.telegramauth.miniapp.MiniAppHarness.body;
@@ -53,6 +61,23 @@ class MiniAppClaimEndpointTest {
 
     private static Status statusOf(Object entity) {
         return ((BaseAuthSession) entity).getStatus();
+    }
+
+    /** Runs {@code body} with the session service's expected "handler threw" stack traces muted. */
+    private static void quietly(ThrowingRunnable body) throws Exception {
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(AbstractSessionService.class);
+        Level before = logger.getLevel();
+        logger.setLevel(Level.OFF);
+        try {
+            body.run();
+        } finally {
+            logger.setLevel(before);
+        }
+    }
+
+    private interface ThrowingRunnable {
+        void run() throws Exception;
     }
 
     private static int codeOf(MiniAppHarness h, String raw) {
@@ -143,6 +168,7 @@ class MiniAppClaimEndpointTest {
         MvcResult first = confirm(h, USER, created.rawToken(), wrong);
         assertThat(first.getResponse().getStatus()).isEqualTo(422);
         assertThat(body(first).get("attemptsLeft").asInt()).isEqualTo(1);
+        assertThat(body(first).get("choices")).hasSize(3); // reshuffled, like the bot's retry
 
         MvcResult second = confirm(h, USER, created.rawToken(), wrong);
         assertThat(second.getResponse().getStatus()).isEqualTo(403);
@@ -210,7 +236,9 @@ class MiniAppClaimEndpointTest {
 
         h.handlerThrows = true;
         var other = h.sessions.create("ip", "ua");
-        MvcResult r = claim(h, 43L, other.rawToken());
+        MvcResult[] out = new MvcResult[1];
+        quietly(() -> out[0] = claim(h, 43L, other.rawToken()));
+        MvcResult r = out[0];
         assertThat(r.getResponse().getStatus()).isEqualTo(502);
         assertThat(body(r).get("error").asText()).isEqualTo("approve_failed");
         assertThat(statusOf(other.entity())).isEqualTo(Status.PENDING);
@@ -244,10 +272,101 @@ class MiniAppClaimEndpointTest {
         claim(h, USER, created.rawToken());
         h.handlerThrows = true;
 
-        MvcResult r = confirm(h, USER, created.rawToken(), codeOf(h, created.rawToken()));
+        MvcResult[] out = new MvcResult[1];
+        quietly(() -> out[0] = confirm(h, USER, created.rawToken(), codeOf(h, created.rawToken())));
+        MvcResult r = out[0];
 
         assertThat(r.getResponse().getStatus()).isEqualTo(502);
         assertThat(body(r).get("error").asText()).isEqualTo("approve_failed");
         assertThat(statusOf(created.entity())).isEqualTo(Status.AWAITING_CODE);
+    }
+
+    @Test
+    void aBlockedUserConfirmingEndsTheBrowserSession() throws Exception {
+        MiniAppHarness h = new MiniAppHarness(opts(CodeConfirmation.BUTTON).build());
+        var created = h.sessions.create("ip", "ua");
+        claim(h, USER, created.rawToken());
+        h.users.findByTelegramId(USER).orElseThrow().setStatus(BaseTelegramUser.Status.BLOCKED);
+
+        assertThat(confirm(h, USER, created.rawToken(), codeOf(h, created.rawToken())).getResponse().getStatus())
+                .isEqualTo(403);
+        assertThat(statusOf(created.entity())).isEqualTo(Status.REJECTED);
+        assertThat(h.approved).isEmpty();
+    }
+
+    @Test
+    void typedModeApprovesOnTheRightCode() throws Exception {
+        MiniAppHarness h = new MiniAppHarness(opts(CodeConfirmation.TYPED).build());
+        var created = h.sessions.create("ip", "ua");
+        claim(h, USER, created.rawToken());
+
+        MvcResult r = confirm(h, USER, created.rawToken(), codeOf(h, created.rawToken()));
+
+        assertThat(r.getResponse().getStatus()).isEqualTo(200);
+        assertThat(statusOf(created.entity())).isEqualTo(Status.APPROVED);
+    }
+
+    @Test
+    void confirmingWhileCoolingDownIsTooManyRequests() throws Exception {
+        MiniAppHarness h = new MiniAppHarness(opts(CodeConfirmation.BUTTON).maxCodeAttempts(1).build());
+        var first = h.sessions.create("ip", "ua");
+        var second = h.sessions.create("ip", "ua");
+        claim(h, USER, first.rawToken());
+        claim(h, USER, second.rawToken()); // both claimed before the cooldown starts
+        assertThat(confirm(h, USER, first.rawToken(), (codeOf(h, first.rawToken()) + 1) % 100)
+                .getResponse().getStatus()).isEqualTo(403);
+
+        MvcResult cooled = confirm(h, USER, second.rawToken(), codeOf(h, second.rawToken()));
+
+        assertThat(cooled.getResponse().getStatus()).isEqualTo(429);
+        assertThat(body(cooled).get("status").asText()).isEqualTo("COOLDOWN");
+        assertThat(statusOf(second.entity())).isEqualTo(Status.AWAITING_CODE);
+    }
+
+    @Test
+    void coolingDownBeatsMissingPhoneOnClaim() throws Exception {
+        MiniAppHarness h = new MiniAppHarness(opts(CodeConfirmation.BUTTON).maxCodeAttempts(1).requireContact(true).build());
+        h.user(USER, "+998901234567", BaseTelegramUser.Status.ACTIVE);
+        var first = h.sessions.create("ip", "ua");
+        claim(h, USER, first.rawToken());
+        confirm(h, USER, first.rawToken(), (codeOf(h, first.rawToken()) + 1) % 100);
+        h.user(USER, null, BaseTelegramUser.Status.ACTIVE);
+
+        assertThat(claim(h, USER, h.sessions.create("ip", "ua").rawToken()).getResponse().getStatus()).isEqualTo(429);
+    }
+
+    @Test
+    void concurrentConfirmsCannotExceedTheAttemptLimit() throws Exception {
+        int buttons = 6;
+        for (int round = 0; round < 25; round++) {
+            MiniAppHarness h = new MiniAppHarness(
+                    opts(CodeConfirmation.BUTTON).codeButtons(buttons).maxCodeAttempts(1).build());
+            var created = h.sessions.create("ip", "ua");
+            JsonNode offered = body(claim(h, USER, created.rawToken())).get("choices");
+            List<Integer> choices = new ArrayList<>();
+            offered.forEach(n -> choices.add(n.asInt()));
+            assertThat(choices).hasSize(buttons);
+
+            ExecutorService pool = Executors.newFixedThreadPool(buttons);
+            CountDownLatch go = new CountDownLatch(1);
+            List<Future<Integer>> results = new ArrayList<>();
+            for (int code : choices) {
+                results.add(pool.submit(() -> {
+                    go.await();
+                    return confirm(h, USER, created.rawToken(), code).getResponse().getStatus();
+                }));
+            }
+            go.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Integer> f : results) statuses.add(f.get());
+            pool.shutdown();
+
+            // one attempt was reserved: exactly one request got past 410/429 (a late one may see the
+            // fresh cooldown), and it approves only if it was the right one
+            assertThat(statuses.stream().filter(s -> s != 410 && s != 429)).hasSize(1);
+            assertThat(h.approved.size()).isLessThanOrEqualTo(1);
+            assertThat(h.approved.size() == 1).isEqualTo(statuses.contains(200));
+            assertThat(statuses.contains(403)).isEqualTo(h.approved.isEmpty());
+        }
     }
 }
