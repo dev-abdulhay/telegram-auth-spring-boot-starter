@@ -4,12 +4,12 @@ import java.util.Map;
 
 /**
  * Event published on the {@link AuthEventBus} when a session transitions out of
- * the {@code PENDING} state. {@code AWAITING_CODE} is the one non-terminal type:
- * the login advanced but has not finished.
+ * the {@code PENDING} state. {@code AWAITING_CODE} and {@code PHONE_LINKED} are the non-terminal types;
+ * {@code PHONE_LINKED} is not a session transition at all.
  */
 public record AuthEvent(Type type, Map<String, Object> payload) {
 
-    public enum Type { AWAITING_CODE, APPROVED, REJECTED, EXPIRED }
+    public enum Type { AWAITING_CODE, APPROVED, REJECTED, EXPIRED, PHONE_LINKED }
 
     /**
      * Non-terminal: the browser may now show its confirmation code. The code is
@@ -30,5 +30,16 @@ public record AuthEvent(Type type, Map<String, Object> payload) {
 
     public static AuthEvent expired() {
         return new AuthEvent(Type.EXPIRED, Map.of());
+    }
+
+    /**
+     * A phone number was linked to a Telegram user outside any login session
+     * (Mini App layer). Published on {@code phone:<botUserId>:<telegramId>} keys,
+     * never on a session's token hash.
+     *
+     * @param phone normalised phone, without a leading {@code +}; must not be {@code null}
+     */
+    public static AuthEvent phoneLinked(String phone) {
+        return new AuthEvent(Type.PHONE_LINKED, Map.of("phone", phone));
     }
 }

@@ -2,6 +2,7 @@ package io.github.dev_abdulhay.telegramauth.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.dev_abdulhay.telegramauth.api.dto.AuthApproveResult;
+import io.github.dev_abdulhay.telegramauth.api.dto.AuthChannel;
 import io.github.dev_abdulhay.telegramauth.api.dto.AuthContext;
 import io.github.dev_abdulhay.telegramauth.api.dto.TelegramUserInfo;
 import io.github.dev_abdulhay.telegramauth.bot.TelegramBotModule;
@@ -163,6 +164,16 @@ public abstract class AbstractSessionService<U extends BaseTelegramUser, S exten
     }
 
     /**
+     * {@link #approve(String, BaseTelegramUser, AuthChannel)} for the bot chat —
+     * the pre-0.6.0 entry point. Overriding this method does <b>not</b> affect
+     * Mini App approvals; override the three-argument overload for that.
+     */
+    @Transactional
+    public boolean approve(String tokenHash, U user) {
+        return approve(tokenHash, user, AuthChannel.BOT);
+    }
+
+    /**
      * Approves a PENDING, non-expired session. The row is locked for the
      * transition so concurrent approve/reject calls serialize instead of
      * double-firing the host handler.
@@ -171,11 +182,12 @@ public abstract class AbstractSessionService<U extends BaseTelegramUser, S exten
      * confirmation steps is the flow's job, not this layer's: a host calling
      * {@code approve} directly bypasses the confirmation-code step by design.
      *
+     * @param channel reported to the approve handler as {@link AuthContext#getChannel()}
      * @return {@code true} if the session was approved; {@code false} if it was
      *         missing, already terminal, or expired
      */
     @Transactional
-    public boolean approve(String tokenHash, U user) {
+    public boolean approve(String tokenHash, U user, AuthChannel channel) {
         S s = lockedByTokenHash(tokenHash).orElse(null);
         if (s == null || !LIVE_STATUSES.contains(s.getStatus())) {
             log.debug("approve: session not found or no longer live");
@@ -188,7 +200,7 @@ public abstract class AbstractSessionService<U extends BaseTelegramUser, S exten
             return false;
         }
 
-        AuthContext ctx = new AuthContext(s.getIpAddress(), s.getUserAgent(), s.getHostRef());
+        AuthContext ctx = new AuthContext(s.getIpAddress(), s.getUserAgent(), s.getHostRef(), channel);
         TelegramUserInfo info = new TelegramUserInfo(
                 user.getTelegramId(), user.getPhone(), user.getFirstName(),
                 user.getLastName(), user.getUsername(), user.getLanguageCode());

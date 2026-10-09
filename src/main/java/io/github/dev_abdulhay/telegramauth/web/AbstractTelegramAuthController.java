@@ -124,6 +124,8 @@ public abstract class AbstractTelegramAuthController<U extends BaseTelegramUser,
                 // a client that did not ask for the code step gets the same answer
                 // as a timeout, so it re-polls instead of hanging for nothing
                 case AWAITING_CODE -> wantsCode ? awaitingCodeResponse(hash) : ResponseEntity.noContent().build();
+                // never published on a token-hash key; listed only to keep the switch exhaustive
+                case PHONE_LINKED -> ResponseEntity.noContent().build();
             };
             result.setResult(resp);
         };
