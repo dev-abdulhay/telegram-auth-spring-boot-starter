@@ -412,4 +412,21 @@ class TenantBotRegistryTest {
             registry.stopAll();
         }
     }
+
+    @Test
+    void runningBotExposesTheTenantModuleAndService() {
+        ManagedBot b = storedBot(555L, "555:CHILD");
+        TenantBotRegistry<DemoU, DemoS> registry = registry(null);
+        try {
+            registry.start(b);
+
+            assertThat(registry.runningBot(555L)).hasValueSatisfying(rb -> {
+                assertThat(rb.module().getBotToken()).isEqualTo("555:CHILD");
+                assertThat(rb.sessionService()).isSameAs(registry.sessionServiceFor(555L).orElseThrow());
+            });
+            assertThat(registry.runningBot(556L)).isEmpty();
+        } finally {
+            registry.stopAll();
+        }
+    }
 }

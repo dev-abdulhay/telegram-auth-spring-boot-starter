@@ -238,6 +238,17 @@ public class TenantBotRegistry<U extends BaseTelegramUser, S extends BaseAuthSes
         return entry == null ? Optional.empty() : Optional.of(entry.bot().sessionService());
     }
 
+    /**
+     * The tenant's module and session service, or empty when it is not running.
+     * Same visibility rules as {@link #sessionServiceFor}; the Mini App layer needs
+     * the module too, for the bot token that signs a tenant's initData.
+     */
+    public Optional<RunningBot<U, S>> runningBot(long botUserId) {
+        Slot<U, S> slot = running.get(botUserId);
+        Entry<U, S> entry = slot == null ? null : slot.entry;
+        return entry == null ? Optional.empty() : Optional.of(entry.bot());
+    }
+
     /** Ids of every tenant bot currently polling. */
     public Set<Long> running() {
         return running.entrySet().stream()
