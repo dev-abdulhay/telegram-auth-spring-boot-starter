@@ -12,12 +12,14 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -43,7 +45,7 @@ public class MiniAppInitDataValidator {
     }
 
     public MiniAppInitDataValidator(Clock clock) {
-        this.clock = clock;
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     /**
@@ -54,6 +56,10 @@ public class MiniAppInitDataValidator {
      *         {@code BAD_HASH} or {@code EXPIRED}
      */
     public Map<String, String> verify(String query, String botToken, Duration ttl) {
+        Objects.requireNonNull(ttl, "ttl");
+        if (botToken == null || botToken.isBlank()) {
+            throw new MiniAppInitDataException(Reason.UNKNOWN_BOT);
+        }
         if (query == null || query.isBlank()) {
             throw new MiniAppInitDataException(Reason.EMPTY);
         }
@@ -136,7 +142,7 @@ public class MiniAppInitDataValidator {
     private static Instant authDate(Map<String, String> fields) {
         try {
             return Instant.ofEpochSecond(Long.parseLong(fields.get("auth_date")));
-        } catch (NumberFormatException e) {
+        } catch (NumberFormatException | DateTimeException e) {
             throw new MiniAppInitDataException(Reason.MALFORMED);
         }
     }

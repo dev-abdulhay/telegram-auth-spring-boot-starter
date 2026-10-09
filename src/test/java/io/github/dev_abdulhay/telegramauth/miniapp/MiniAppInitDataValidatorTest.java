@@ -138,4 +138,52 @@ class MiniAppInitDataValidatorTest {
         assertThatThrownBy(() -> at(KNOWN_AUTH_DATE).validateInitData(KNOWN, "999:OTHER", HOUR))
                 .hasMessageNotContaining("Valiyev").hasMessageNotContaining(KNOWN_HASH);
     }
+
+    @Test
+    void blankOrNullBotTokenIsUnknownBot() {
+        MiniAppInitDataValidator v = at(KNOWN_AUTH_DATE);
+        assertThat(reasonOf(() -> v.validateInitData(KNOWN, "", HOUR))).isEqualTo(Reason.UNKNOWN_BOT);
+        assertThat(reasonOf(() -> v.validateInitData(KNOWN, " ", HOUR))).isEqualTo(Reason.UNKNOWN_BOT);
+        assertThat(reasonOf(() -> v.validateInitData(KNOWN, null, HOUR))).isEqualTo(Reason.UNKNOWN_BOT);
+    }
+
+    @Test
+    void signedAuthDateOutOfRangeNonNumericOrMissingIsMalformed() {
+        for (String authDate : new String[] {"100000000000000000", "abc"}) {
+            Map<String, String> f = new LinkedHashMap<>();
+            f.put("user", "{\"id\":7}");
+            f.put("auth_date", authDate);
+            String signed = TestInitData.sign(f, TestInitData.TOKEN);
+            assertThat(reasonOf(() -> at(KNOWN_AUTH_DATE).validateInitData(signed, TestInitData.TOKEN, HOUR)))
+                    .isEqualTo(Reason.MALFORMED);
+        }
+        Map<String, String> f = new LinkedHashMap<>();
+        f.put("user", "{\"id\":7}");
+        String signed = TestInitData.sign(f, TestInitData.TOKEN);
+        assertThat(reasonOf(() -> at(KNOWN_AUTH_DATE).validateInitData(signed, TestInitData.TOKEN, HOUR)))
+                .isEqualTo(Reason.MALFORMED);
+    }
+
+    @Test
+    void badPercentEscapeIsMalformed() {
+        assertThat(reasonOf(() -> at(KNOWN_AUTH_DATE).validateInitData("a=%zz&hash=00", KNOWN_TOKEN, HOUR)))
+                .isEqualTo(Reason.MALFORMED);
+    }
+
+    @Test
+    void uppercaseHexHashIsAccepted() {
+        String upper = KNOWN.replace(KNOWN_HASH, KNOWN_HASH.toUpperCase());
+        assertThatCode(() -> at(KNOWN_AUTH_DATE).validateInitData(upper, KNOWN_TOKEN, HOUR))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void contactWithoutPhoneIsMalformed() {
+        Map<String, String> f = new LinkedHashMap<>();
+        f.put("contact", "{\"user_id\":42,\"first_name\":\"Ali\"}");
+        f.put("auth_date", String.valueOf(KNOWN_AUTH_DATE));
+        String signed = TestInitData.sign(f, TestInitData.TOKEN);
+        assertThat(reasonOf(() -> at(KNOWN_AUTH_DATE).validateContact(signed, TestInitData.TOKEN, HOUR)))
+                .isEqualTo(Reason.MALFORMED);
+    }
 }
