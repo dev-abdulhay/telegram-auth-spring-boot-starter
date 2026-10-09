@@ -478,6 +478,10 @@ Mini App layer (`telegram.mini-app.*`, see [Mini App](#mini-app)):
 | `telegram.mini-app.phone-wait-max-timeout` | `30s` | Upper bound for `/miniapp/phone/wait?timeout=`. |
 | `telegram.mini-app.phone-wait-max-concurrent` | `3` | Concurrent `/miniapp/phone/wait` per user; more get `429`. |
 
+`login-ttl`, `request-ttl` and `phone-wait-max-timeout` must be positive and
+`phone-wait-max-concurrent` at least `1`; any other value fails startup with an
+`IllegalArgumentException` naming the property.
+
 Flow behaviour is bindable too, because it is what operators re-tune per
 environment. The starter auto-configures a `DefaultAuthFlow.Options` bean from
 `telegram.auth.flow`; declaring your own `Options` bean replaces it.
@@ -1837,7 +1841,8 @@ public class ShopMiniAppController extends AbstractMiniAppAuthController<ShopUse
 throws `IllegalStateException` when `telegram.mini-app.enabled` is not `true`.
 White-label hosts pass their `TenantBotRegistry<U, S>` as a fifth argument and
 send the tenant's bot id in `botId` (session body) or the `X-Telegram-Bot-Id`
-header (every other endpoint); an unknown or stopped tenant is `401`.
+header (every other endpoint); an unknown or stopped tenant is `401`. Read
+[White-label trust](#white-label-trust) before enabling tenants.
 
 Paths are relative to your `@RequestMapping` prefix. Every endpoint but
 `/miniapp/session` authenticates with `Authorization: tma <initData>`.
@@ -1909,6 +1914,9 @@ anyone who gets a victim to open the link approves the attacker's browser.
 With a code step the Mini App shows the browser's `ip` and `userAgent` and the
 user must pick or type the number the browser displays.
 
+With `OFF`, the first claim through each bot logs a one-time `WARN` saying so
+(no token or user data in it).
+
 The approve handler receives the browser session's IP, user agent and
 `hostRef` with `channel = MINI_APP_CLAIM`, so a guest cart can be merged by
 `hostRef` exactly as for a bot login. Sessions are single-use: a repeated
@@ -1918,6 +1926,25 @@ than the one that claimed. Wrong codes follow the flow's `maxCodeAttempts`
 session and start a cooldown (`codeCooldown*`) — a ladder of its own, separate
 from the bot chat's. Claims live in memory: a restart between claim and
 confirm answers `410`, and the user claims again.
+
+### White-label trust
+
+A tenant bot's token signs `initData` and contacts, so whoever holds it can
+sign them for **any** `telegramId` — and the user table is shared by every
+bot. Enabling tenants on the Mini App makes each tenant token an identity
+credential for your whole user base. The library limits what a tenant request
+can change:
+
+- Through a tenant bot, `/miniapp/session`, `/miniapp/phone` and
+  `/miniapp/claim` may **create** a user that does not exist and **fill a blank
+  phone**, but never rewrite an existing user: names, username, language and a
+  stored phone stay as they are. `/miniapp/phone` then answers with the phone
+  on file. The primary bot refreshes the profile as before.
+- The approve handler is still called for that user. Decide there whether a
+  tenant may sign this user in: `/miniapp/session` and `/miniapp/claim` put
+  the bot's id in `ctx.getAttributes().get(AbstractMiniAppAuthController.BOT_USER_ID_ATTRIBUTE)`
+  (`"telegram.botUserId"`, a `Long`) — for example, scope the session you
+  issue to that tenant.
 
 ### Security notes
 
@@ -1946,6 +1973,7 @@ confirm answers `410`, and the user claims again.
 - [x] Managed-bot intents (opt-in): a created bot is matched to the request that asked for it by the creator's Telegram id, with host-driven manual resolution when matching is ambiguous.
 - [x] Host-account linking: an opaque `hostRef` set server-side at session creation reaches the approve handler, so a host can tell a login from a link.
 - [x] White-label tenant bots (opt-in): a long-poll runtime per managed bot, per-tenant rate limiting, startup restore, poll-failure budget. Single instance only.
+- [x] Telegram Mini App (opt-in): `initData` sign-in, phone capture with a long-poll fallback, browser login confirmed in the Mini App with number matching. Single instance only.
 - [ ] SSE & WebSocket transports.
 - [ ] Redis-backed event bus + multi-instance horizontal scaling (would also make in-flight login state survive failover).
 

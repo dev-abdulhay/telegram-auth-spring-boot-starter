@@ -37,6 +37,19 @@ the chat. All of it is opt-in behind `telegram.mini-app.enabled=true`; the
   confirm from another account, for an unknown claim or with a foreign-bot
   token is `410`; an approve handler that throws is `502
   {"error":"approve_failed"}`.
+- White-label trust model: a tenant bot's token can sign `initData` for any
+  `telegramId`, so through a tenant `/miniapp/session`, `/miniapp/phone` and
+  `/miniapp/claim` only create an absent user or fill a blank phone — an
+  existing user is never rewritten (`/miniapp/phone` answers with the phone on
+  file). `/miniapp/session` and `/miniapp/claim` put the bot's id in the
+  approve context as `"telegram.botUserId"`
+  (`AbstractMiniAppAuthController.BOT_USER_ID_ATTRIBUTE`, a `Long`).
+- `telegram.mini-app.login-ttl`, `request-ttl` and `phone-wait-max-timeout`
+  must be positive and `phone-wait-max-concurrent` at least `1`; anything else
+  fails at bind time with an `IllegalArgumentException` naming the property.
+  `/phone/wait` never runs without a timeout, however large `timeout` is.
+- `codeConfirmation=OFF` on `/miniapp/claim` logs a one-time `WARN` per bot.
+- `ConfirmCodeChallenge.choices` rejects a count above 100.
 - `AuthChannel` (`BOT`, `MINI_APP`, `MINI_APP_CLAIM`) and
   `AuthContext#getChannel()`.
 - `AbstractSessionService#approve(String, U, AuthChannel)`.
