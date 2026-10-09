@@ -200,9 +200,9 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
             return immediate(ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).build());
         }
 
-        long maxSeconds = Math.max(1, properties.getPhoneWaitMaxTimeout().toSeconds());
-        long seconds = Math.max(1, Math.min(timeout, maxSeconds));
-        DeferredResult<ResponseEntity<MiniAppPhoneResponse>> result = new DeferredResult<>(seconds * 1000);
+        // milliseconds, so a sub-second max is respected; a request of 0 or less still waits 1s (or the max if lower)
+        long millis = Math.min(Math.max(1, timeout) * 1000, properties.getPhoneWaitMaxTimeout().toMillis());
+        DeferredResult<ResponseEntity<MiniAppPhoneResponse>> result = new DeferredResult<>(millis);
         AuthEventBus bus = a.bot().module().getBus();
         AtomicBoolean released = new AtomicBoolean();
         // one named listener, so unsubscribe removes exactly what subscribe added

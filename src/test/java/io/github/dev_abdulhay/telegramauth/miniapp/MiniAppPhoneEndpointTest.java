@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockAsyncContext;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.web.context.request.async.WebAsyncUtils;
 
 import java.time.Instant;
 import java.util.Map;
@@ -65,6 +66,12 @@ class MiniAppPhoneEndpointTest {
         }
     }
 
+    /** A genuinely open wait: async started with no result yet (a 429 also starts async, but is already resolved). */
+    private static void assertOpenWait(MvcResult r) {
+        assertThat(r.getRequest().isAsyncStarted()).isTrue();
+        assertThat(WebAsyncUtils.getAsyncManager(r.getRequest()).hasConcurrentResult()).isFalse();
+    }
+
     private static JsonNode dispatched(MiniAppHarness h, MvcResult async) throws Exception {
         return body(h.mvc.perform(asyncDispatch(async)).andReturn());
     }
@@ -88,6 +95,7 @@ class MiniAppPhoneEndpointTest {
         MiniAppHarness h = harness();
         MvcResult r = postPhone(h, TestInitData.contact(99L, "+998901234567", now()));
         assertThat(r.getResponse().getStatus()).isEqualTo(403);
+        assertThat(body(r).get("error").asText()).isEqualTo("contact_not_own");
         assertThat(h.users.findByTelegramId(USER).orElseThrow().getPhone()).isNull();
     }
 
@@ -160,7 +168,7 @@ class MiniAppPhoneEndpointTest {
 
         fireTimeout(first);
         MvcResult again = startWait(h, "5");
-        assertThat(again.getRequest().isAsyncStarted()).isTrue();
+        assertOpenWait(again);
     }
 
     @Test
@@ -173,8 +181,8 @@ class MiniAppPhoneEndpointTest {
             assertThat(dispatched(h, r).get("hasPhone").asBoolean()).isTrue();
         }
         MvcResult[] next = {startWait(h, "5"), startWait(h, "5"), startWait(h, "5"), startWait(h, "5")};
-        for (MvcResult r : next) {
-            assertThat(r.getRequest().isAsyncStarted()).isTrue();
+        for (int i = 0; i < 3; i++) {
+            assertOpenWait(next[i]);
         }
         assertThat(h.mvc.perform(asyncDispatch(next[3])).andReturn().getResponse().getStatus()).isEqualTo(429);
     }
