@@ -6,8 +6,16 @@ import io.github.dev_abdulhay.telegramauth.api.dto.AuthContext;
 import io.github.dev_abdulhay.telegramauth.api.dto.TelegramUserInfo;
 import io.github.dev_abdulhay.telegramauth.bot.TelegramBotModule;
 import io.github.dev_abdulhay.telegramauth.entity.BaseAuthSession;
+import io.github.dev_abdulhay.telegramauth.entity.BaseAuthSession.Status;
 import io.github.dev_abdulhay.telegramauth.entity.BaseTelegramUser;
+import io.github.dev_abdulhay.telegramauth.flow.CodeConfirmation;
+import io.github.dev_abdulhay.telegramauth.flow.CodeStrikeTracker;
+import io.github.dev_abdulhay.telegramauth.flow.ConfirmCodeChallenge;
+import io.github.dev_abdulhay.telegramauth.flow.DefaultAuthFlow;
 import io.github.dev_abdulhay.telegramauth.miniapp.MiniAppInitDataException.Reason;
+import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppClaimRequest;
+import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppClaimResponse;
+import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppConfirmRequest;
 import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppMeResponse;
 import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppPhoneRequest;
 import io.github.dev_abdulhay.telegramauth.miniapp.dto.MiniAppPhoneResponse;
@@ -33,6 +41,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.context.request.async.DeferredResult;
 
 import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -67,6 +77,10 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
 
     /** Open {@code /miniapp/phone/wait} requests per {@code phone:<bot>:<user>} key. */
     private final ConcurrentHashMap<String, Integer> waiters = new ConcurrentHashMap<>();
+
+    private final ClaimRegistry claims = new ClaimRegistry();
+    /** One cooldown ladder per bot, separate from the bot chat's own ladder. */
+    private final ConcurrentHashMap<Long, CodeStrikeTracker> strikes = new ConcurrentHashMap<>();
 
     protected AbstractMiniAppAuthController(AbstractSessionService<U, S> sessionService,
                                             AbstractTelegramUserService<U> userService,
@@ -237,6 +251,95 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
         return result;
     }
 
+    /**
+     * Confirms, from the Mini App, a browser login created by {@code POST /session}
+     * and opened through its {@code miniAppLink}. With a code step configured this
+     * only moves the session to {@code AWAITING_CODE} — the browser's poll then
+     * shows its number and {@code /miniapp/claim/confirm} finishes the login.
+     */
+    @PostMapping("/miniapp/claim")
+    public ResponseEntity<MiniAppClaimResponse> claim(@RequestBody(required = false) MiniAppClaimRequest body,
+                                                      HttpServletRequest req) {
+        Authed<U, S> a = authenticate(req, properties.getLoginTtl());
+        MiniAppBot<U, S> bot = a.bot();
+        String token = (body == null) ? null : body.token();
+        S session = liveSession(bot, token, Status.PENDING);
+
+        U user = registerFrom(a.data().user(), null);
+        if (isBlocked(user)) {
+            throw blocked();
+        }
+        DefaultAuthFlow.Options options = bot.flowOptions();
+        if (options.requireContact() && isBlank(user.getPhone())) {
+            throw new MiniAppHttpException(HttpStatus.CONFLICT, Map.of("status", "PHONE_REQUIRED"));
+        }
+        checkCooldown(bot, a.telegramId());
+
+        String hash = bot.sessions().hash(token);
+        if (options.codeConfirmation() == CodeConfirmation.OFF) {
+            approveOrFail(bot, hash, user);
+            return ResponseEntity.ok(MiniAppClaimResponse.approved());
+        }
+        if (!bot.sessions().awaitCode(hash)) {
+            throw gone();
+        }
+        claims.open(hash, a.telegramId(), session.getExpiresAt().toInstant());
+        List<Integer> choices = options.codeConfirmation() == CodeConfirmation.BUTTON
+                ? challengeFor(bot).choices(hash, options.codeButtons())
+                : List.of();
+        return ResponseEntity.ok(MiniAppClaimResponse.awaitingCode(
+                choices, session.getIpAddress(), session.getUserAgent()));
+    }
+
+    /**
+     * The number the browser shows. A wrong one burns an attempt; once they run out
+     * the browser session is rejected and the user starts cooling down, exactly as
+     * in the bot.
+     */
+    @PostMapping("/miniapp/claim/confirm")
+    public ResponseEntity<MiniAppClaimResponse> confirm(@RequestBody(required = false) MiniAppConfirmRequest body,
+                                                        HttpServletRequest req) {
+        Authed<U, S> a = authenticate(req, properties.getLoginTtl());
+        MiniAppBot<U, S> bot = a.bot();
+        if (body == null || isBlank(body.token())) {
+            throw gone();
+        }
+        if (body.code() == null) {
+            throw new MiniAppHttpException(HttpStatus.BAD_REQUEST, Map.of("error", "code_required"));
+        }
+        liveSession(bot, body.token(), Status.AWAITING_CODE);
+        String hash = bot.sessions().hash(body.token());
+        ClaimRegistry.Claim claim = claims.get(hash);
+        if (claim == null || claim.telegramId() != a.telegramId()) {
+            throw gone();
+        }
+        U user = userService.findByTelegramId(a.telegramId()).orElseThrow(AbstractMiniAppAuthController::gone);
+        if (isBlocked(user)) {
+            claims.close(hash);
+            throw blocked();
+        }
+        checkCooldown(bot, a.telegramId());
+
+        if (challengeFor(bot).check(hash, body.code())) {
+            approveOrFail(bot, hash, user);
+            claims.close(hash);
+            strikesFor(bot).clear(a.telegramId());
+            return ResponseEntity.ok(MiniAppClaimResponse.approved());
+        }
+
+        int max = bot.flowOptions().effectiveMaxCodeAttempts();
+        int used = claims.recordWrongGuess(hash);
+        log.warn("wrong Mini App confirmation code from telegramId={} ({} of {} attempts used) — possible phishing",
+                a.telegramId(), used, max);
+        if (max - used > 0) {
+            return ResponseEntity.unprocessableEntity().body(MiniAppClaimResponse.wrongCode(max - used));
+        }
+        bot.sessions().reject(hash);
+        claims.close(hash);
+        strikesFor(bot).strike(a.telegramId());
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(MiniAppClaimResponse.rejected());
+    }
+
     @ExceptionHandler(MiniAppInitDataException.class)
     public ResponseEntity<Void> onInvalidInitData(MiniAppInitDataException ex) {
         log.debug("Mini App request rejected: {}", ex.getReason()); // never the data itself
@@ -284,6 +387,59 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
     private U registerFrom(TelegramUserInfo u, String phone) {
         return userService.register(u.telegramId(), phone, u.firstName(), u.lastName(), u.username(),
                 u.languageCode() == null ? "uz" : u.languageCode());
+    }
+
+    /**
+     * The session for this token in the wanted status, live and owned by this bot.
+     * The explicit bot check matters for the primary module, whose lookup is
+     * table-wide when it has no {@code botUserId}.
+     */
+    private S liveSession(MiniAppBot<U, S> bot, String rawToken, Status wanted) {
+        if (isBlank(rawToken)) {
+            throw gone();
+        }
+        return bot.sessions().findByRawToken(rawToken)
+                .filter(s -> s.getStatus() == wanted)
+                .filter(s -> s.getExpiresAt() != null && s.getExpiresAt().isAfter(OffsetDateTime.now()))
+                .filter(s -> s.getBotUserId() == null || s.getBotUserId() == bot.botUserId())
+                .orElseThrow(AbstractMiniAppAuthController::gone);
+    }
+
+    private void approveOrFail(MiniAppBot<U, S> bot, String hash, U user) {
+        boolean ok;
+        try {
+            ok = bot.sessions().approve(hash, user, AuthChannel.MINI_APP_CLAIM);
+        } catch (RuntimeException e) {
+            // the session service already logged the handler failure with its stack trace
+            log.warn("Mini App claim approve failed for telegramId={}", user.getTelegramId());
+            throw approveFailed();
+        }
+        if (!ok) {
+            throw gone();
+        }
+    }
+
+    private CodeStrikeTracker strikesFor(MiniAppBot<U, S> bot) {
+        return strikes.computeIfAbsent(bot.botUserId(), id -> {
+            DefaultAuthFlow.Options o = bot.flowOptions();
+            return new CodeStrikeTracker(o.codeCooldown(), o.codeCooldownMax(), o.codeCooldownThreshold());
+        });
+    }
+
+    private void checkCooldown(MiniAppBot<U, S> bot, long telegramId) {
+        Duration left = strikesFor(bot).remaining(telegramId);
+        if (left != null) {
+            throw new MiniAppHttpException(HttpStatus.TOO_MANY_REQUESTS,
+                    Map.of("status", "COOLDOWN", "retryAfterSeconds", Math.max(1, left.toSeconds())));
+        }
+    }
+
+    private static MiniAppHttpException gone() {
+        return new MiniAppHttpException(HttpStatus.GONE, Map.of());
+    }
+
+    private ConfirmCodeChallenge challengeFor(MiniAppBot<U, S> bot) {
+        return new ConfirmCodeChallenge(bot.module().getConfirmCodeGenerator());
     }
 
     private static String phoneOf(BaseTelegramUser user) {
