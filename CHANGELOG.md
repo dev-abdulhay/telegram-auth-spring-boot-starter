@@ -5,6 +5,66 @@ All notable changes to this project will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-10-09
+
+A second way in: **Telegram Mini App sign-in**, plus phone capture outside any
+login so an app can ask for a number at checkout without sending the user to
+the chat. All of it is opt-in behind `telegram.mini-app.enabled=true`; the
+`/start <token>` flow is unchanged and no schema change is required.
+
+### Added
+- `io.github.dev_abdulhay.telegramauth.miniapp`: `MiniAppInitDataValidator`
+  (Telegram `WebAppData` HMAC, constant-time compare, `login-ttl` /
+  `request-ttl`, 30s clock skew), `MiniAppInitData`, `MiniAppContact`,
+  `MiniAppInitDataException` (`EMPTY`, `MALFORMED`, `BAD_HASH`, `EXPIRED`,
+  `UNKNOWN_BOT` — always `401`; a blank or missing bot token is `UNKNOWN_BOT`),
+  `AbstractMiniAppAuthController<U, S>` with `/miniapp/session`, `/miniapp/me`,
+  `/miniapp/phone`, `/miniapp/phone/wait`, `/miniapp/claim` and
+  `/miniapp/claim/confirm`, `StandaloneContactHandler`, `MiniAppBot`,
+  `MiniAppBotResolver`, `MiniAppLinks`, `MiniAppHttpException`,
+  `TelegramMiniAppProperties` (`telegram.mini-app.*`) and
+  `TelegramMiniAppAutoConfiguration`; request/response records in
+  `miniapp.dto`.
+- Mini App behaviour worth knowing: a `BLOCKED` user gets `403
+  {"error":"blocked"}` on `/miniapp/session`, `/me`, `/phone`, `/phone/wait`
+  and `/claim`, and on `/claim/confirm` the browser session is also rejected; a
+  contact that is not the caller's own is `403 {"error":"contact_not_own"}`;
+  `/phone/wait` clamps `timeout` to `phone-wait-max-timeout` and answers `429`
+  above `phone-wait-max-concurrent`; confirmation attempts are reserved
+  atomically, so concurrent guesses cannot exceed `maxCodeAttempts`; `WRONG_CODE`
+  (`422`) carries `attemptsLeft` and, in `BUTTON` mode, reshuffled `choices`;
+  a claim checks the cooldown (`429`) before `requireContact` (`409`); a
+  confirm from another account, for an unknown claim or with a foreign-bot
+  token is `410`; an approve handler that throws is `502
+  {"error":"approve_failed"}`.
+- `AuthChannel` (`BOT`, `MINI_APP`, `MINI_APP_CLAIM`) and
+  `AuthContext#getChannel()`.
+- `AbstractSessionService#approve(String, U, AuthChannel)`.
+- `AuthEvent.Type.PHONE_LINKED` and `AuthEvent.phoneLinked(String)`.
+- `CreateSessionResponse#miniAppLink` (nullable, omitted from JSON when null).
+- `TelegramBotModule#setStandaloneContactHandler` /
+  `getStandaloneContactHandler` (SPI) and `setFlowOptions` / `getFlowOptions`.
+- `TenantBotRegistry#runningBot(long)`.
+- `ConfirmCodeChallenge`, shared by the bot flow and the Mini App.
+- `ClientIps.of(HttpServletRequest, TelegramBotModule)`.
+- `FlowMessages.Key.MINI_APP_CONTACT_SAVED` (uz/ru/en).
+
+### Changed
+- `DefaultAuthFlow` now publishes its `Options` on its module and, for a
+  contact with no login in progress, tries the module's standalone contact
+  handler before the fallback. `BotUpdateDispatcher` does the same when no
+  `onContact` handler is claimed. With the Mini App layer off nothing is
+  registered there, so behaviour is unchanged.
+- `approve(String, U)` now delegates to the new overload with `AuthChannel.BOT`.
+
+### Compatibility
+- **`AuthEvent.Type.PHONE_LINKED` breaks exhaustive `switch` *expressions*
+  over `AuthEvent.Type` that have no `default` at compile time** — add a
+  branch. `switch` statements are unaffected.
+- A host that overrode `approve(String, U)` must also override the
+  three-argument overload to cover Mini App claims.
+- Overriding `DefaultAuthFlow#codeChoices` does not affect Mini App choices.
+
 ## [0.5.0] - 2026-09-15
 
 Two features that compose. **Managed-bot intents** close the hole the 0.4.0

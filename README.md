@@ -63,14 +63,14 @@ for free; override a method to change the behaviour.
 <dependency>
     <groupId>io.github.dev-abdulhay</groupId>
     <artifactId>telegram-auth-spring-boot-starter</artifactId>
-    <version>0.5.0</version>
+    <version>0.6.0</version>
 </dependency>
 ```
 
 **Gradle (Kotlin DSL):**
 
 ```kotlin
-implementation("io.github.dev-abdulhay:telegram-auth-spring-boot-starter:0.5.0")
+implementation("io.github.dev-abdulhay:telegram-auth-spring-boot-starter:0.6.0")
 ```
 
 Then enable the starter:
@@ -82,9 +82,8 @@ telegram:
     cleanup-cron: "0 */5 * * * *"  # optional — expired-session sweep schedule
 ```
 
-> **Upgrading from 0.4.x?** 0.5.0 adds one column to the session table and every
-> host must apply it, whether or not it uses the new features. See
-> [Upgrading to 0.5.0](#upgrading-to-050).
+> **Upgrading?** See [Upgrading to 0.6.0](#upgrading-to-060) (no forced changes) and
+> [Upgrading to 0.5.0](#upgrading-to-050) (one new column).
 >
 > **Upgrading from 0.3.x?** `codeConfirmation` now defaults to `BUTTON`, so every
 > login gains a number-matching step. See [Upgrading to 0.4.0](#upgrading-to-040).
@@ -257,7 +256,7 @@ Paths are relative to the subclass's `@RequestMapping` prefix (e.g. `/api/admin-
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `POST` | `/session` | Create a login session → `{ token, botDeepLink, expiresAt, transports }`; `429` when the IP exceeds `maxPendingPerIp`. |
+| `POST` | `/session` | Create a login session → `{ token, botDeepLink, expiresAt, transports, miniAppLink? }`; `miniAppLink` appears only when `telegram.mini-app.enabled=true` and `app-name` is set; `429` when the IP exceeds `maxPendingPerIp`. |
 | `GET`  | `/session/{token}/poll[?since=]` | Long-poll for the next state the client has not seen; releases on approve / reject / expire (and on the code step, with `since=PENDING`). |
 | `GET`  | `/session/{token}/status` | Cheap status check → `{ status, expiresAt }`. Never returns the confirmation code. |
 | `DELETE` | `/session/{token}` | Client aborts a session that is still `PENDING` or `AWAITING_CODE`. |
@@ -467,6 +466,18 @@ Global properties (everything else is code, on `TelegramBotModule`):
 | `telegram.auth.enabled` | `false` | Master switch; auto-config stays inert when false. |
 | `telegram.auth.cleanup-cron` | `0 */5 * * * *` | Spring cron for the expired-session sweep (each module sweeps its own table). |
 
+Mini App layer (`telegram.mini-app.*`, see [Mini App](#mini-app)):
+
+| Property | Default | Purpose |
+|----------|---------|---------|
+| `telegram.mini-app.enabled` | `false` | Turns the layer on; `AbstractMiniAppAuthController` refuses to start without it. |
+| `telegram.mini-app.app-name` | none | Mini App short name from BotFather; without it `miniAppLink` is `null`. |
+| `telegram.mini-app.login-ttl` | `1h` | Max age of `initData` for `/miniapp/session` and `/miniapp/claim[/confirm]`. |
+| `telegram.mini-app.request-ttl` | `24h` | Max age of `initData` for `/miniapp/me`, `/miniapp/phone`, `/miniapp/phone/wait`. |
+| `telegram.mini-app.create-user-on-contact` | `false` | Create a user from a contact sent to the bot even without a previous sign-in. |
+| `telegram.mini-app.phone-wait-max-timeout` | `30s` | Upper bound for `/miniapp/phone/wait?timeout=`. |
+| `telegram.mini-app.phone-wait-max-concurrent` | `3` | Concurrent `/miniapp/phone/wait` per user; more get `429`. |
+
 Flow behaviour is bindable too, because it is what operators re-tune per
 environment. The starter auto-configures a `DefaultAuthFlow.Options` bean from
 `telegram.auth.flow`; declaring your own `Options` bean replaces it.
@@ -544,6 +555,32 @@ plus optional `bot(…)` / `eventBus(…)` overrides.
 > confirmation step **widens this window**: an entry must now survive from the
 > contact step all the way to the final number, rather than to ✅. Override the
 > `on*` methods with a shared store if a mid-flow handover has to survive intact.
+
+## Upgrading to 0.6.0
+
+0.6.0 adds the [Mini App](#mini-app) layer. It is off unless you set
+`telegram.mini-app.enabled=true`, and nothing is forced: no schema change, no
+new required bean.
+
+Source-level changes to check:
+
+- **`AuthEvent.Type` has a new constant, `PHONE_LINKED`.** If you `switch` over
+  `AuthEvent.Type` in an exhaustive switch *expression* without `default`, it
+  no longer compiles — add a `PHONE_LINKED` branch. A plain `switch` statement
+  keeps compiling.
+- **`AuthContext#getChannel()`** tells the approve handler where an approval
+  came from: `BOT`, `MINI_APP` or `MINI_APP_CLAIM`. Existing constructors report
+  `BOT`.
+- **`AbstractSessionService#approve(tokenHash, user, AuthChannel)`** is the new
+  primary overload. `approve(tokenHash, user)` still exists and means `BOT`; if
+  you overrode it, override the three-argument one too, or Mini App claims will
+  bypass your override.
+- **`CreateSessionResponse`** gained a nullable `miniAppLink` component. The
+  four-argument constructor still exists; the JSON omits the field when it is
+  `null`.
+- **Contacts with no login in progress** still go to your `fallback` unless the
+  Mini App layer is enabled, in which case they go to its
+  `StandaloneContactHandler` first.
 
 ## Upgrading to 0.5.0
 
@@ -1762,6 +1799,139 @@ whichever poller wins each race.
 > multi-instance deployment needs a lease or a webhook design first; both are
 > explicitly out of scope for this release. Run exactly one instance with
 > `telegram.white-label.enabled=true`.
+
+## Mini App
+
+A second way to sign in — from a Telegram Mini App — plus a way to collect the
+user's phone number outside any login, so a shop can ask for it at checkout
+without sending the user to the chat. Opt-in:
+
+```yaml
+telegram:
+  mini-app:
+    enabled: true
+    app-name: store        # BotFather short name; enables miniAppLink on POST /session
+```
+
+The library still issues no tokens of its own: your one
+`TelegramAuthApproveHandler` serves the bot and the Mini App alike and returns
+the app session as its payload. `AuthContext#getChannel()` tells you which
+entry point called it.
+
+### The controller
+
+Subclass it exactly like `AbstractTelegramAuthController`:
+
+```java
+@RestController
+@RequestMapping("/api/shop")
+public class ShopMiniAppController extends AbstractMiniAppAuthController<ShopUser, ShopSession> {
+    public ShopMiniAppController(ShopSessionService sessions, ShopUserService users,
+                                 TelegramBotModule module, TelegramMiniAppProperties properties) {
+        super(sessions, users, module, properties);
+    }
+}
+```
+
+`TelegramMiniAppProperties` is always available as a bean; the constructor
+throws `IllegalStateException` when `telegram.mini-app.enabled` is not `true`.
+White-label hosts pass their `TenantBotRegistry<U, S>` as a fifth argument and
+send the tenant's bot id in `botId` (session body) or the `X-Telegram-Bot-Id`
+header (every other endpoint); an unknown or stopped tenant is `401`.
+
+Paths are relative to your `@RequestMapping` prefix. Every endpoint but
+`/miniapp/session` authenticates with `Authorization: tma <initData>`.
+
+| Method | Path | Auth | Result |
+|---|---|---|---|
+| `POST` | `/miniapp/session` | body `{ initData, botId? }`, `login-ttl` | `200 { status: "APPROVED", payload, hasPhone, startParam? }` or `200 { status: "PHONE_REQUIRED", hasPhone: false, startParam? }`; `403 { error: "blocked" }`; `502 { error: "approve_failed" }` |
+| `GET` | `/miniapp/me` | `tma`, `request-ttl` | `{ telegramId, hasPhone, phone? }`; `403 { error: "blocked" }` |
+| `POST` | `/miniapp/phone` | `tma`, `request-ttl` | body `{ contact }` → `{ hasPhone: true, phone }`; `401` bad `initData` or contact; `403 { error: "contact_not_own" }` for someone else's contact; `403 { error: "blocked" }` |
+| `GET` | `/miniapp/phone/wait?timeout=15` | `tma`, `request-ttl` | `{ hasPhone: true, phone }` or, on timeout, `{ hasPhone: false }`; `timeout` is in seconds, default 15, clamped to `phone-wait-max-timeout`; `429` above `phone-wait-max-concurrent`; `403 { error: "blocked" }` |
+| `POST` | `/miniapp/claim` | `tma`, `login-ttl` | body `{ token }` → `{ status: "APPROVED" }` or `{ status: "AWAITING_CODE", choices, ip, userAgent }`; `409 { status: "PHONE_REQUIRED" }`; `410` unknown, used or expired token; `429 { status: "COOLDOWN", retryAfterSeconds }`; `403 { error: "blocked" }`; `502 { error: "approve_failed" }` |
+| `POST` | `/miniapp/claim/confirm` | `tma`, `login-ttl` | body `{ token, code }` → `{ status: "APPROVED" }`; `422 { status: "WRONG_CODE", attemptsLeft, choices }`; `403 { status: "REJECTED" }` after the last wrong code; `403 { error: "blocked" }` (the browser session is rejected too); `400 { error: "code_required" }`; `410`; `429 { status: "COOLDOWN", retryAfterSeconds }`; `502 { error: "approve_failed" }` |
+
+Any invalid, expired or foreign-bot `initData`, a missing or blank bot token
+and a bad signed contact are `401` with an empty body. Malformed JSON or a
+non-numeric `timeout` is Spring's own `400`. `choices` is empty in `TYPED`
+mode and is reshuffled on every `WRONG_CODE` in `BUTTON` mode.
+
+`requireContact` and `codeConfirmation` come from the `DefaultAuthFlow` wired
+to the same module (`TelegramBotModule#getFlowOptions()`); with no flow wired
+the defaults apply (code step `BUTTON`, no contact requirement).
+`requireApproval` does not apply: the user opened the Mini App in their own
+Telegram. The number choices are generated by the library, so overriding
+`DefaultAuthFlow#codeChoices` does not affect the Mini App's choices.
+
+### Sign-in and phone, inside the Mini App
+
+```
+Mini App ── POST /miniapp/session {initData} ──► APPROVED + payload   (done)
+                                             └─► PHONE_REQUIRED
+   ├─ requestContact() ─► POST /miniapp/phone {contact} ─► hasPhone: true
+   └─ on any failure: user sends the contact in the bot chat,
+      Mini App waits on GET /miniapp/phone/wait ─► hasPhone: true
+then POST /miniapp/session again ─► APPROVED
+```
+
+`requestContact()` hands the page a signed `contact=…&auth_date=…&hash=…`
+string in current `telegram-web-app.js`. Telegram does not document that
+shape, so treat `/miniapp/phone` as the fast path only and always fall back to
+`/miniapp/phone/wait`. A contact that reaches the bot with no login in
+progress is saved by `StandaloneContactHandler` (private chats only, own
+contact only, never a `BLOCKED` user, unknown users only with
+`create-user-on-contact=true`), which replies with
+`FlowMessages.Key.MINI_APP_CONTACT_SAVED`. The controller installs it on its
+module (and on each tenant module it resolves); it does not claim the
+`onContact` slot. If your code claimed `onContact` itself, it keeps every
+contact — forward the ones you do not own to
+`module.getStandaloneContactHandler()`. To customise the reply, subclass
+`StandaloneContactHandler` and return it from the controller's
+`contactHandlerFor(TelegramBotModule)`.
+
+### Browser login confirmed in the Mini App
+
+```
+browser  POST /session ─► { token, miniAppLink }   (show link / QR)
+browser  GET /session/{token}/poll?since=PENDING   (as before)
+Mini App opens with start_param = token
+Mini App POST /miniapp/session                     (its own sign-in)
+Mini App POST /miniapp/claim {token}
+   ├─ codeConfirmation OFF ─► APPROVED; browser poll gets the payload
+   └─ otherwise ─► AWAITING_CODE + choices; browser poll gets 202 + confirmCode
+Mini App POST /miniapp/claim/confirm {token, code} ─► APPROVED
+```
+
+**Use `codeConfirmation=BUTTON` (or `TYPED`) for this flow.** With `OFF`,
+`/miniapp/claim` approves immediately and the Mini App never shows the
+browser's IP and user agent — the same weakness as the bot flow with `OFF`:
+anyone who gets a victim to open the link approves the attacker's browser.
+With a code step the Mini App shows the browser's `ip` and `userAgent` and the
+user must pick or type the number the browser displays.
+
+The approve handler receives the browser session's IP, user agent and
+`hostRef` with `channel = MINI_APP_CLAIM`, so a guest cart can be merged by
+`hostRef` exactly as for a bot login. Sessions are single-use: a repeated
+claim or confirm is `410`, as is a confirm from a different Telegram account
+than the one that claimed. Wrong codes follow the flow's `maxCodeAttempts`
+(reserved atomically, so parallel guesses cannot exceed it), then reject the
+session and start a cooldown (`codeCooldown*`) — a ladder of its own, separate
+from the bot chat's. Claims live in memory: a restart between claim and
+confirm answers `410`, and the user claims again.
+
+### Security notes
+
+- `Authorization: tma <initData>` is a bearer credential for `request-ttl`
+  (24h by default). The library never logs it, the `initData` or a signed
+  contact — **keep it out of your own access logs and proxies too, and never
+  log the header.**
+- Waiting (`/miniapp/phone/wait`) and claims (`/miniapp/claim` →
+  `/miniapp/claim/confirm`, plus the cooldown ladder) are in memory, so the
+  Mini App layer is single-instance. With several replicas, the contact and
+  the wait — and the claim and its confirm — must reach the same one.
+- Build Mini App links yourself with
+  `MiniAppLinks.startAppLink(botUsername, appName, ref)` — `ref` must be
+  `[A-Za-z0-9_-]`, 1..512 characters.
 
 ## Status & roadmap
 
