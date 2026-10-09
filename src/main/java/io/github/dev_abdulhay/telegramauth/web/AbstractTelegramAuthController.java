@@ -6,6 +6,8 @@ import io.github.dev_abdulhay.telegramauth.bot.TelegramBotModule;
 import io.github.dev_abdulhay.telegramauth.entity.BaseAuthSession;
 import io.github.dev_abdulhay.telegramauth.entity.BaseAuthSession.Status;
 import io.github.dev_abdulhay.telegramauth.entity.BaseTelegramUser;
+import io.github.dev_abdulhay.telegramauth.miniapp.MiniAppLinks;
+import io.github.dev_abdulhay.telegramauth.miniapp.TelegramMiniAppProperties;
 import io.github.dev_abdulhay.telegramauth.service.AbstractSessionService;
 import io.github.dev_abdulhay.telegramauth.service.AuthEvent;
 import io.github.dev_abdulhay.telegramauth.service.SessionRateLimitException;
@@ -16,6 +18,7 @@ import io.github.dev_abdulhay.telegramauth.web.dto.WaitResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -46,6 +49,7 @@ public abstract class AbstractTelegramAuthController<U extends BaseTelegramUser,
 
     protected final AbstractSessionService<U, S> sessionService;
     protected final TelegramBotModule module;
+    private TelegramMiniAppProperties miniApp;
 
     protected AbstractTelegramAuthController(AbstractSessionService<U, S> sessionService, TelegramBotModule module) {
         this.sessionService = sessionService;
@@ -59,8 +63,8 @@ public abstract class AbstractTelegramAuthController<U extends BaseTelegramUser,
         String ua = req.getHeader("User-Agent");
         AbstractSessionService.CreatedSession created = sessionService.create(ip, ua, hostRef(req));
         String deepLink = "https://t.me/" + module.getUsername() + "?start=" + created.rawToken();
-        return new CreateSessionResponse(
-                created.rawToken(), deepLink, created.entity().getExpiresAt(), List.of("POLL"));
+        return new CreateSessionResponse(created.rawToken(), deepLink, created.entity().getExpiresAt(),
+                List.of("POLL"), miniAppLink(created.rawToken()));
     }
 
     /**
@@ -74,6 +78,34 @@ public abstract class AbstractTelegramAuthController<U extends BaseTelegramUser,
      */
     protected String hostRef(HttpServletRequest request) {
         return null;
+    }
+
+    /**
+     * Injected by Spring when the starter is on the classpath; leaving it unset
+     * (plain unit tests, hand-built controllers) simply means no Mini App link.
+     */
+    @Autowired(required = false)
+    public void setTelegramMiniAppProperties(TelegramMiniAppProperties miniApp) {
+        this.miniApp = miniApp;
+    }
+
+    /**
+     * The Mini App link advertised next to the bot deep link, or {@code null} when
+     * the Mini App layer is off or has no {@code app-name}. A token outside the
+     * {@code startapp} alphabet yields {@code null} rather than failing the whole
+     * session creation.
+     */
+    protected String miniAppLink(String rawToken) {
+        if (miniApp == null || !miniApp.isEnabled()
+                || miniApp.getAppName() == null || miniApp.getAppName().isBlank()) {
+            return null;
+        }
+        try {
+            return MiniAppLinks.startAppLink(module.getUsername(), miniApp.getAppName(), rawToken);
+        } catch (IllegalArgumentException e) {
+            log.warn("session token does not fit the Mini App startapp alphabet; miniAppLink omitted");
+            return null;
+        }
     }
 
     /**
@@ -227,11 +259,7 @@ public abstract class AbstractTelegramAuthController<U extends BaseTelegramUser,
      * trusting a value we cannot place.
      */
     private String clientIp(HttpServletRequest req) {
-        if (module.isTrustProxyHeaders()) {
-            String ip = forwardedFor(req.getHeader("X-Forwarded-For"), module.getTrustedProxyHops());
-            if (ip != null) return ip;
-        }
-        return req.getRemoteAddr();
+        return ClientIps.of(req, module);
     }
 
     /**
