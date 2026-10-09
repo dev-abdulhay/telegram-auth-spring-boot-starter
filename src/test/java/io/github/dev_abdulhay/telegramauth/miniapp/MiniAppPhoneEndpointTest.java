@@ -219,4 +219,14 @@ class MiniAppPhoneEndpointTest {
         assertThat(r.getRequest().getAsyncContext().getTimeout())
                 .isEqualTo(h.props.getPhoneWaitMaxTimeout().toMillis());
     }
+
+    @Test
+    void aHugeTimeoutCannotOverflowIntoAnUnboundedWait() throws Exception {
+        MiniAppHarness h = harness();
+        MvcResult r = startWait(h, String.valueOf(Long.MAX_VALUE));
+        assertThat(r.getRequest().getAsyncContext().getTimeout())
+                .isEqualTo(h.props.getPhoneWaitMaxTimeout().toMillis());
+        MvcResult small = startWait(h, String.valueOf(Long.MIN_VALUE));
+        assertThat(small.getRequest().getAsyncContext().getTimeout()).isEqualTo(1000L);
+    }
 }

@@ -9,6 +9,7 @@ import java.util.HashSet;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ConfirmCodeChallengeTest {
 
@@ -36,5 +37,13 @@ class ConfirmCodeChallengeTest {
     void defaultGeneratorAgreesWithConfirmCode() {
         String hash = new TokenGenerator().hash("some-raw-token");
         assertThat(new ConfirmCodeChallenge(new ConfirmCode()).codeFor(hash)).isEqualTo(ConfirmCode.of(hash));
+    }
+
+    @Test
+    void moreChoicesThanTwoDigitCodesIsRejectedInsteadOfLoopingForever() {
+        assertThat(ConfirmCodeChallenge.choices(42, 100)).hasSize(100);
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () ->
+                assertThatThrownBy(() -> ConfirmCodeChallenge.choices(42, 101))
+                        .isInstanceOf(IllegalArgumentException.class));
     }
 }

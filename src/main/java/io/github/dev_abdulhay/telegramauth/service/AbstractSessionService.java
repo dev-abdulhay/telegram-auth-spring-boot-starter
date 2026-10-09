@@ -9,6 +9,8 @@ import io.github.dev_abdulhay.telegramauth.bot.TelegramBotModule;
 import io.github.dev_abdulhay.telegramauth.entity.BaseAuthSession;
 import io.github.dev_abdulhay.telegramauth.entity.BaseAuthSession.Status;
 import io.github.dev_abdulhay.telegramauth.entity.BaseTelegramUser;
+import io.github.dev_abdulhay.telegramauth.miniapp.AbstractMiniAppAuthController;
+import io.github.dev_abdulhay.telegramauth.miniapp.MiniAppBot;
 import io.github.dev_abdulhay.telegramauth.repository.BaseAuthSessionRepository;
 import io.github.dev_abdulhay.telegramauth.security.TokenGenerator;
 import org.slf4j.Logger;
@@ -182,6 +184,9 @@ public abstract class AbstractSessionService<U extends BaseTelegramUser, S exten
      * confirmation steps is the flow's job, not this layer's: a host calling
      * {@code approve} directly bypasses the confirmation-code step by design.
      *
+     * <p>A {@link AuthChannel#MINI_APP_CLAIM} approval also carries the bot's id as the
+     * {@code telegram.botUserId} context attribute, as {@code /miniapp/session} does.
+     *
      * @param channel reported to the approve handler as {@link AuthContext#getChannel()}
      * @return {@code true} if the session was approved; {@code false} if it was
      *         missing, already terminal, or expired
@@ -201,6 +206,12 @@ public abstract class AbstractSessionService<U extends BaseTelegramUser, S exten
         }
 
         AuthContext ctx = new AuthContext(s.getIpAddress(), s.getUserAgent(), s.getHostRef(), channel);
+        if (channel == AuthChannel.MINI_APP_CLAIM) {
+            Long botId = botIdOf(s);
+            if (botId != null) {
+                ctx.setAttribute(AbstractMiniAppAuthController.BOT_USER_ID_ATTRIBUTE, botId);
+            }
+        }
         TelegramUserInfo info = new TelegramUserInfo(
                 user.getTelegramId(), user.getPhone(), user.getFirstName(),
                 user.getLastName(), user.getUsername(), user.getLanguageCode());
@@ -220,6 +231,18 @@ public abstract class AbstractSessionService<U extends BaseTelegramUser, S exten
         sessionRepo.save(s);
         publishAfterCommit(tokenHash, AuthEvent.approved(result.payload()));
         return true;
+    }
+
+    /** The session's bot, else this module's: its builder id, or the id prefix of its token. */
+    private Long botIdOf(S s) {
+        if (s.getBotUserId() != null) {
+            return s.getBotUserId();
+        }
+        try {
+            return MiniAppBot.idOf(module);
+        } catch (IllegalStateException e) {
+            return null;
+        }
     }
 
     /**

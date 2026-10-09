@@ -40,8 +40,13 @@ public final class ConfirmCodeChallenge {
      * pointless here — an attacker can compute the real code from the link either
      * way; what matters is that the set contains it exactly once so a correct pick
      * proves nothing but having read the browser.
+     *
+     * @throws IllegalArgumentException when {@code count} exceeds the 100 two-digit codes
      */
     public static List<Integer> choices(int realCode, int count) {
+        if (count > 100) {
+            throw new IllegalArgumentException("at most 100 distinct choices exist, asked for " + count);
+        }
         LinkedHashSet<Integer> choices = new LinkedHashSet<>();
         choices.add(realCode);
         ThreadLocalRandom rnd = ThreadLocalRandom.current();

@@ -369,4 +369,46 @@ class MiniAppClaimEndpointTest {
             assertThat(statuses.contains(403)).isEqualTo(h.approved.isEmpty());
         }
     }
+
+    @Test
+    void aWrongGuessFinishingAfterTheSessionWasApprovedIsGoneWithoutAStrike() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Runnable> duringCheck = new java.util.concurrent.atomic.AtomicReference<>();
+        MiniAppHarness h = new MiniAppHarness(opts(CodeConfirmation.BUTTON).maxCodeAttempts(1).build(),
+                b -> b.confirmCodeGenerator(hash -> {
+                    Runnable r = duringCheck.getAndSet(null);
+                    if (r != null) r.run(); // a concurrent right guess approves while this one is checked
+                    return ConfirmCode.of(hash);
+                }));
+        var created = h.sessions.create("ip", "ua");
+        claim(h, USER, created.rawToken());
+        String hash = h.sessions.hash(created.rawToken());
+        int wrong = (codeOf(h, created.rawToken()) + 1) % 100;
+        duringCheck.set(() -> h.sessions.approve(hash, h.users.findByTelegramId(USER).orElseThrow()));
+
+        MvcResult r = confirm(h, USER, created.rawToken(), wrong);
+
+        assertThat(r.getResponse().getStatus()).isEqualTo(410);
+        assertThat(statusOf(created.entity())).isEqualTo(Status.APPROVED);
+        var next = h.sessions.create("ip", "ua");
+        assertThat(claim(h, USER, next.rawToken()).getResponse().getStatus()).isEqualTo(200); // no cooldown
+    }
+
+    @Test
+    void codeConfirmationOffWarnsOncePerBot() throws Exception {
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(AbstractMiniAppAuthController.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            MiniAppHarness h = new MiniAppHarness(opts(CodeConfirmation.OFF).build());
+            claim(h, USER, h.sessions.create("ip", "ua").rawToken());
+            claim(h, USER, h.sessions.create("ip", "ua").rawToken());
+            assertThat(appender.list).filteredOn(e -> e.getMessage().contains("codeConfirmation=OFF"))
+                    .singleElement().satisfies(e -> assertThat(e.getLevel()).isEqualTo(Level.WARN));
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
 }

@@ -25,6 +25,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.UnaryOperator;
 
 /**
  * One primary bot ({@code 123:ABC}), a DefaultAuthFlow with the given options,
@@ -56,7 +57,12 @@ final class MiniAppHarness {
     final MockMvc mvc;
 
     MiniAppHarness(DefaultAuthFlow.Options options) {
-        module = TelegramBotModule.builder(TestInitData.TOKEN, "demo_bot")
+        this(options, b -> b);
+    }
+
+    /** @param customize extra builder settings for the primary module */
+    MiniAppHarness(DefaultAuthFlow.Options options, UnaryOperator<TelegramBotModule.Builder> customize) {
+        module = customize.apply(TelegramBotModule.builder(TestInitData.TOKEN, "demo_bot"))
                 .bot(bot)
                 .approveHandler((info, ctx) -> {
                     if (handlerThrows) throw new IllegalStateException("boom");

@@ -4,7 +4,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
 
-/** Mini App layer settings ({@code telegram.mini-app.*}). Everything is off until {@code enabled=true}. */
+/**
+ * Mini App layer settings ({@code telegram.mini-app.*}). Everything is off until {@code enabled=true}.
+ * The TTLs and wait limits must be positive: an invalid value fails at bind time, not at the first request.
+ */
 @ConfigurationProperties(prefix = "telegram.mini-app")
 public class TelegramMiniAppProperties {
 
@@ -34,13 +37,28 @@ public class TelegramMiniAppProperties {
     public String getAppName() { return appName; }
     public void setAppName(String appName) { this.appName = appName; }
     public Duration getLoginTtl() { return loginTtl; }
-    public void setLoginTtl(Duration loginTtl) { this.loginTtl = loginTtl; }
+    public void setLoginTtl(Duration loginTtl) { this.loginTtl = positive(loginTtl, "login-ttl"); }
     public Duration getRequestTtl() { return requestTtl; }
-    public void setRequestTtl(Duration requestTtl) { this.requestTtl = requestTtl; }
+    public void setRequestTtl(Duration requestTtl) { this.requestTtl = positive(requestTtl, "request-ttl"); }
     public boolean isCreateUserOnContact() { return createUserOnContact; }
     public void setCreateUserOnContact(boolean createUserOnContact) { this.createUserOnContact = createUserOnContact; }
     public Duration getPhoneWaitMaxTimeout() { return phoneWaitMaxTimeout; }
-    public void setPhoneWaitMaxTimeout(Duration phoneWaitMaxTimeout) { this.phoneWaitMaxTimeout = phoneWaitMaxTimeout; }
+    public void setPhoneWaitMaxTimeout(Duration phoneWaitMaxTimeout) {
+        this.phoneWaitMaxTimeout = positive(phoneWaitMaxTimeout, "phone-wait-max-timeout");
+    }
     public int getPhoneWaitMaxConcurrent() { return phoneWaitMaxConcurrent; }
-    public void setPhoneWaitMaxConcurrent(int phoneWaitMaxConcurrent) { this.phoneWaitMaxConcurrent = phoneWaitMaxConcurrent; }
+    public void setPhoneWaitMaxConcurrent(int phoneWaitMaxConcurrent) {
+        if (phoneWaitMaxConcurrent < 1) {
+            throw new IllegalArgumentException("telegram.mini-app.phone-wait-max-concurrent must be at least 1, got "
+                    + phoneWaitMaxConcurrent);
+        }
+        this.phoneWaitMaxConcurrent = phoneWaitMaxConcurrent;
+    }
+
+    private static Duration positive(Duration d, String name) {
+        if (d == null || d.isNegative() || d.isZero()) {
+            throw new IllegalArgumentException("telegram.mini-app." + name + " must be a positive duration, got " + d);
+        }
+        return d;
+    }
 }

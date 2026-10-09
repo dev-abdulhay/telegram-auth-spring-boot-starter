@@ -7,6 +7,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MiniAppPropertiesTest {
 
@@ -46,5 +47,28 @@ class MiniAppPropertiesTest {
             assertThat(p.getPhoneWaitMaxTimeout()).isEqualTo(Duration.ofSeconds(20));
             assertThat(p.getPhoneWaitMaxConcurrent()).isEqualTo(5);
         });
+    }
+
+    @Test
+    void nonPositiveDurationsAndConcurrencyAreRejected() {
+        TelegramMiniAppProperties p = new TelegramMiniAppProperties();
+        assertThatThrownBy(() -> p.setLoginTtl(Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("login-ttl");
+        assertThatThrownBy(() -> p.setRequestTtl(Duration.ofSeconds(-1)))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("request-ttl");
+        assertThatThrownBy(() -> p.setPhoneWaitMaxTimeout(null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("phone-wait-max-timeout");
+        assertThatThrownBy(() -> p.setPhoneWaitMaxTimeout(Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("phone-wait-max-timeout");
+        assertThatThrownBy(() -> p.setPhoneWaitMaxConcurrent(0))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("phone-wait-max-concurrent");
+    }
+
+    @Test
+    void anInvalidBoundValueFailsStartup() {
+        runner.withPropertyValues("telegram.mini-app.phone-wait-max-timeout=0s")
+                .run(ctx -> assertThat(ctx).hasFailed());
+        runner.withPropertyValues("telegram.mini-app.phone-wait-max-concurrent=0")
+                .run(ctx -> assertThat(ctx).hasFailed());
     }
 }

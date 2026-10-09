@@ -44,6 +44,7 @@ import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -61,11 +62,16 @@ import java.util.function.Consumer;
  *
  * <p>White-label: pass the {@link TenantBotRegistry} and send the tenant's id in
  * {@code botId} (session body) or the {@value #BOT_ID_HEADER} header; an unknown
- * or stopped tenant is {@code 401}.
+ * or stopped tenant is {@code 401}. A tenant's token can sign initData for any
+ * telegramId while the user table is shared, so a tenant request may create a
+ * user or fill a blank phone but never rewrites an existing user.
  */
 public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, S extends BaseAuthSession> {
 
     public static final String BOT_ID_HEADER = "X-Telegram-Bot-Id";
+
+    /** {@link AuthContext} attribute holding the id ({@code Long}) of the bot a Mini App sign-in or claim came through. */
+    public static final String BOT_USER_ID_ATTRIBUTE = "telegram.botUserId";
 
     private static final Logger log = LoggerFactory.getLogger(AbstractMiniAppAuthController.class);
     private static final String TMA_SCHEME = "tma";
@@ -81,6 +87,8 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
     private final ClaimRegistry claims = new ClaimRegistry();
     /** One cooldown ladder per bot, separate from the bot chat's own ladder. */
     private final ConcurrentHashMap<Long, CodeStrikeTracker> strikes = new ConcurrentHashMap<>();
+    /** Bots already warned that {@code codeConfirmation=OFF} approves claims blind. */
+    private final Set<Long> warnedOff = ConcurrentHashMap.newKeySet();
 
     protected AbstractMiniAppAuthController(AbstractSessionService<U, S> sessionService,
                                             AbstractTelegramUserService<U> userService,
@@ -120,6 +128,8 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
     }
 
     private void installContactHandler(TelegramBotModule module) {
+        // Not atomic: two first requests for a tenant may both install. The last one
+        // wins and both handlers are equivalent, so the race is harmless.
         if (module.getStandaloneContactHandler() == null) {
             contactHandlerFor(module).install();
         }
@@ -137,7 +147,7 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
         MiniAppInitData data = validator.validateInitData(
                 body == null ? null : body.initData(), bot.token(), properties.getLoginTtl());
 
-        U user = registerFrom(data.user(), null);
+        U user = registerFrom(bot, data.user(), null);
         if (isBlocked(user)) {
             throw blocked();
         }
@@ -145,7 +155,8 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
             return new MiniAppSessionResponse("PHONE_REQUIRED", null, false, data.startParam());
         }
 
-        AuthContext ctx = new AuthContext(clientIp(req), req.getHeader(HttpHeaders.USER_AGENT), null, AuthChannel.MINI_APP);
+        AuthContext ctx = new AuthContext(clientIp(req), req.getHeader(HttpHeaders.USER_AGENT), null, AuthChannel.MINI_APP)
+                .setAttribute(BOT_USER_ID_ATTRIBUTE, bot.botUserId());
         AuthApproveResult result;
         try {
             result = bot.module().getApproveHandler().onApprove(infoOf(user), ctx);
@@ -185,10 +196,11 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
         if (isBlocked(userService.findByTelegramId(a.telegramId()).orElse(null))) {
             throw blocked();
         }
-        registerFrom(a.data().user(), contact.phone());
+        // a tenant cannot replace a stored phone, so answer with the phone actually on file
+        String phone = registerFrom(a.bot(), a.data().user(), contact.phone()).getPhone();
         MiniAppEvents.publishAfterCommit(a.bot().module().getBus(), a.bot().phoneKey(a.telegramId()),
-                AuthEvent.phoneLinked(contact.phone()));
-        return new MiniAppPhoneResponse(true, contact.phone());
+                AuthEvent.phoneLinked(phone));
+        return new MiniAppPhoneResponse(true, phone);
     }
 
     /**
@@ -214,8 +226,11 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
             return immediate(ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).build());
         }
 
-        // milliseconds, so a sub-second max is respected; a request of 0 or less still waits 1s (or the max if lower)
-        long millis = Math.min(Math.max(1, timeout) * 1000, properties.getPhoneWaitMaxTimeout().toMillis());
+        // Clamp in seconds before multiplying so a huge timeout cannot overflow, then in
+        // milliseconds so a sub-second max is respected. Never 0: that would mean "no timeout".
+        long maxMillis = Math.max(1, properties.getPhoneWaitMaxTimeout().toMillis());
+        long seconds = Math.min(Math.max(1, timeout), maxMillis / 1000 + 1);
+        long millis = Math.min(seconds * 1000, maxMillis);
         DeferredResult<ResponseEntity<MiniAppPhoneResponse>> result = new DeferredResult<>(millis);
         AuthEventBus bus = a.bot().module().getBus();
         AtomicBoolean released = new AtomicBoolean();
@@ -265,7 +280,7 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
         String token = (body == null) ? null : body.token();
         S session = liveSession(bot, token, Status.PENDING);
 
-        U user = registerFrom(a.data().user(), null);
+        U user = registerFrom(bot, a.data().user(), null);
         if (isBlocked(user)) {
             throw blocked();
         }
@@ -277,6 +292,11 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
 
         String hash = bot.sessions().hash(token);
         if (options.codeConfirmation() == CodeConfirmation.OFF) {
+            if (warnedOff.add(bot.botUserId())) {
+                log.warn("Mini App claim approved with codeConfirmation=OFF for bot {}: the user never sees the "
+                        + "browser's IP and user agent before approving, so a phished login link is approved blind. "
+                        + "Use BUTTON or TYPED. (logged once per bot)", bot.botUserId());
+            }
             approveOrFail(bot, hash, user);
             return ResponseEntity.ok(MiniAppClaimResponse.approved());
         }
@@ -344,8 +364,11 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
                     : List.of();
             return ResponseEntity.unprocessableEntity().body(MiniAppClaimResponse.wrongCode(max - used, choices));
         }
-        bot.sessions().reject(hash);
+        boolean rejected = bot.sessions().reject(hash);
         claims.close(hash);
+        if (!rejected) {
+            throw gone(); // a concurrent right guess approved it first: no strike
+        }
         strikesFor(bot).strike(a.telegramId());
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(MiniAppClaimResponse.rejected());
     }
@@ -393,8 +416,22 @@ public abstract class AbstractMiniAppAuthController<U extends BaseTelegramUser, 
         }
     }
 
-    /** Upsert from initData; a null {@code phone} keeps the stored one. A BLOCKED user comes back unchanged. */
-    private U registerFrom(TelegramUserInfo u, String phone) {
+    /**
+     * Upsert from initData; a null {@code phone} keeps the stored one. A BLOCKED user
+     * comes back unchanged. Through a tenant bot an existing user is never rewritten:
+     * only a blank phone may be filled.
+     */
+    private U registerFrom(MiniAppBot<U, S> bot, TelegramUserInfo u, String phone) {
+        if (bot.botUserId() != bots.primary().botUserId()) {
+            U existing = userService.findByTelegramId(u.telegramId()).orElse(null);
+            if (existing != null) {
+                if (isBlank(phone) || !isBlank(existing.getPhone())) {
+                    return existing;
+                }
+                return userService.register(existing.getTelegramId(), phone, existing.getFirstName(),
+                        existing.getLastName(), existing.getUsername(), existing.getLanguageCode());
+            }
+        }
         return userService.register(u.telegramId(), phone, u.firstName(), u.lastName(), u.username(),
                 u.languageCode() == null ? "uz" : u.languageCode());
     }
