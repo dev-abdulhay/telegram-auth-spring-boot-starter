@@ -3,3 +3,4 @@ io.github.dev_abdulhay.telegramauth.managedbots.TelegramManagedBotsAutoConfigura
 io.github.dev_abdulhay.telegramauth.whitelabel.TelegramWhiteLabelAutoConfiguration
 io.github.dev_abdulhay.telegramauth.payments.TelegramPaymentsAutoConfiguration
 io.github.dev_abdulhay.telegramauth.payments.balance.TelegramPaymentsBalanceAutoConfiguration
+io.github.dev_abdulhay.telegramauth.pin.TelegramPinAutoConfiguration
