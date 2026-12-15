@@ -14,8 +14,9 @@ cookie — whatever you decide).
 
 ## What's in it
 
-Four layers, each with its own switch. The auth flow stands alone;
-managed bots need it; white-label needs both; payments need only a bot.
+Five layers, each with its own switch. The auth flow stands alone;
+managed bots need it; white-label needs both; payments need only a bot;
+the PIN lock sits on top of any login.
 
 | Feature | What it does | Turned on by |
 | --- | --- | --- |
@@ -30,6 +31,7 @@ managed bots need it; white-label needs both; payments need only a bot.
 | [Host-account linking](#linking-a-telegram-account-to-a-host-account) | An opaque `hostRef` set server-side at session creation reaches your approve handler, so you can tell a login from "admin 7 is linking their Telegram" | comes with the flow |
 | [White-label tenant bots](#white-label-tenant-bots) | Every managed bot gets its own polling runtime and session service, so each tenant authenticates through its own branded bot | `telegram.white-label.enabled=true` |
 | [Telegram Stars payments](#telegram-stars-payments) | Sell digital goods, subscriptions and balance top-ups in Stars: invoices, pre-checkout, idempotent fulfilment events, refunds, a reconciler that recovers missed payments, and an optional credits ledger | `telegram.payments.enabled=true` |
+| [PIN lock](#pin-lock) | A PIN on top of the Telegram login, with an unlock window, growing locks, admin-issued one-time unlock codes and a journal, so a stolen Telegram account alone no longer opens yours | `telegram.auth.pin.enabled=true` |
 
 Every property is listed in the [configuration reference](#configuration-reference).
 [Status & roadmap](#status--roadmap) says what is *not* built yet.
@@ -65,14 +67,14 @@ for free; override a method to change the behaviour.
 <dependency>
     <groupId>io.github.dev-abdulhay</groupId>
     <artifactId>telegram-auth-spring-boot-starter</artifactId>
-    <version>0.7.0</version>
+    <version>0.8.0</version>
 </dependency>
 ```
 
 **Gradle (Kotlin DSL):**
 
 ```kotlin
-implementation("io.github.dev-abdulhay:telegram-auth-spring-boot-starter:0.7.0")
+implementation("io.github.dev-abdulhay:telegram-auth-spring-boot-starter:0.8.0")
 ```
 
 Then enable the starter:
@@ -84,6 +86,9 @@ telegram:
     cleanup-cron: "0 */5 * * * *"  # optional — expired-session sweep schedule
 ```
 
+> **Upgrading to 0.8.0?** Nothing to do; the PIN lock is opt-in. The starter now
+> brings `spring-security-crypto` with it. See [Upgrading to 0.8.0](#upgrading-to-080).
+>
 > **Upgrading to 0.7.0?** Nothing to do; Mini App login is opt-in. See
 > [Upgrading to 0.7.0](#upgrading-to-070).
 >
@@ -597,6 +602,8 @@ Global properties (everything else is code, on `TelegramBotModule`):
 | `telegram.auth.enabled` | `false` | Master switch; auto-config stays inert when false. |
 | `telegram.auth.cleanup-cron` | `0 */5 * * * *` | Spring cron for the expired-session sweep (each module sweeps its own table). |
 
+PIN lock settings live under `telegram.auth.pin.*`; see [PIN lock → Configuration](#configuration-3).
+
 Flow behaviour is bindable too, because it is what operators re-tune per
 environment. The starter auto-configures a `DefaultAuthFlow.Options` bean from
 `telegram.auth.flow`; declaring your own `Options` bean replaces it.
@@ -675,6 +682,16 @@ plus optional `bot(…)` / `eventBus(…)` overrides.
 > confirmation step **widens this window**: an entry must now survive from the
 > contact step all the way to the final number, rather than to ✅. Override the
 > `on*` methods with a shared store if a mid-flow handover has to survive intact.
+
+## Upgrading to 0.8.0
+
+No breaking changes and no schema changes for existing tables. The PIN lock is
+opt-in (`telegram.auth.pin.enabled=true`); a host that does nothing behaves
+exactly as on 0.7.0. One new transitive dependency arrives:
+`org.springframework.security:spring-security-crypto` (bcrypt/argon2 for PIN
+hashes). It is the crypto module alone and does not switch on Spring Security's
+web auto-configuration. Turning the PIN on adds four tables of your own; see
+[PIN lock](#pin-lock).
 
 ## Upgrading to 0.7.0
 
@@ -2327,6 +2344,318 @@ is already registered. `TelegramBot` gains `sendInvoice`, `createInvoiceLink`,
   keeps the subscription `CANCELED`.
 - Fiat providers (Click, Payme, cards) are out of scope.
 
+## PIN lock
+
+A stolen Telegram account normally means a stolen login. With the PIN layer on,
+logging in through Telegram is no longer enough: the person also enters a PIN,
+and wrong guesses lock it. The library owns *how* to unlock safely (hashing,
+counters, locks, one-time codes, session revocation, the journal); your app owns
+*who* may unlock whom (roles, hierarchy, limits, the screens).
+
+The PIN belongs to a person (their Telegram id), not to a bot: one PIN and one
+lock, whichever of your bots they logged in through.
+
+### Enabling it
+
+```yaml
+telegram:
+  auth:
+    pin:
+      enabled: true
+```
+
+That gives you a `PinService` bean with in-memory stores (single instance, and
+locks are forgotten on restart: use the [JPA stores](#persisting-pins-with-jpa)
+in production).
+
+### How it fits your login
+
+The library issues a session id (`sid`) when the login is approved; you put it
+into your own token. Every protected request then asks the library whether the
+unlock window is open.
+
+```java
+TelegramBotModule.builder(token, username)
+        .approveHandler((info, ctx) -> {
+            PinSessionGrant grant = pins.openSession(info.telegramId());
+            return new AuthApproveResult(Map.of(
+                    "accessToken", jwt.issue(info.telegramId(), grant.sid()), // sid as a claim
+                    "pinSet", grant.pinSet()));
+        })
+        // ...
+        .build();
+```
+
+The same call goes into a `.miniAppHandler(...)` if you use one.
+
+The client also needs a **device id**. The library issues it (`PinService.newDeviceId()`,
+or the `deviceId` field of the status response below); the client stores it (a
+cookie in the browser, secure storage in a mobile app) and sends it on every
+request, by default in the `X-Device-Id` header or the `tg_device` cookie.
+The first request that sends one binds it to the session; the same sid from
+another device is then refused.
+
+`PinService.check(sid, deviceId)` answers one of:
+
+| `PinStatus` | Meaning | What the client does |
+| --- | --- | --- |
+| `UNLOCKED` | Window open | Proceed |
+| `PIN_REQUIRED` | Window closed, or a device that never entered the PIN here | Show the PIN screen, call `unlock` |
+| `PIN_NOT_SET` | No PIN yet | Show "create a PIN", call `setPin` |
+| `LOCKED` | Too many wrong PINs; `lockedUntil` is set for a temporary lock, `null` until an admin unlocks | Show the lock, offer "ask your admin" |
+| `SESSION_INVALID` | Unknown, revoked or expired sid, or another device | Log in again |
+
+### The window
+
+The unlock state lives on the server, per person and device, not in the token,
+so nothing is re-issued when it changes.
+
+- It closes after `idle-timeout` (15 min) without a checked request, and always
+  after `max-unlock-window` (8 h), however active the device is.
+- A new login from a device whose window is still open stays unlocked; a device
+  that never entered the PIN asks at once.
+- `logout(sid)` and `revokeAllSessions(actor, target)` close the window immediately.
+- Critical actions (changing email, rights or the PIN, issuing unlock codes) call
+  `confirm(sid, deviceId, pin)`, which asks for the PIN even inside the window.
+
+### Guarding requests
+
+Either call `check` from your own security layer, or switch on the bundled filter
+and tell it where your sid lives:
+
+```yaml
+telegram.auth.pin.filter:
+  enabled: true
+  paths: ["/api/**"]
+  exclude-paths: ["/api/pin/**", "/api/auth/**"]
+```
+
+```java
+@Bean
+PinSidResolver pinSidResolver(JwtService jwt) {
+    return request -> jwt.sidClaim(request.getHeader("Authorization")); // null when absent
+}
+```
+
+A refused request gets JSON `{"error": "<code>"}`: `session_invalid` 401 (also
+when there is no sid at all, so tokens issued before the PIN was switched on
+cannot slip past), `pin_required` 403, `pin_not_set` 409, `pin_locked` 423 with
+`lockedUntil` for a temporary lock. With the filter on, the PIN is mandatory for
+everyone reaching a guarded path. A passed request carries its `PinCheck` in the
+`PinGateFilter.ATTRIBUTE` request attribute.
+
+### The PIN screens
+
+`AbstractPinController` builds the response bodies; like the Mini App endpoint it
+maps no routes, so you choose the paths and how the sid is read:
+
+```java
+@RestController
+@RequestMapping("/api/pin")
+class PinController extends AbstractPinController {
+
+    private final JwtService jwt;
+
+    PinController(PinService pins, JwtService jwt) {
+        super(pins);
+        this.jwt = jwt;
+    }
+
+    @GetMapping("/status")
+    ResponseEntity<Map<String, Object>> status(HttpServletRequest req) {
+        return status(sid(req), req.getHeader("X-Device-Id"));
+    }
+
+    @PostMapping("/set")
+    ResponseEntity<Map<String, Object>> set(@RequestBody PinRequests.SetPin body, HttpServletRequest req) {
+        return setPin(sid(req), req.getHeader("X-Device-Id"), body);
+    }
+
+    @PostMapping("/unlock")
+    ResponseEntity<Map<String, Object>> unlock(@RequestBody PinRequests.Unlock body, HttpServletRequest req) {
+        return unlock(sid(req), req.getHeader("X-Device-Id"), body);
+    }
+
+    @PostMapping("/redeem")
+    ResponseEntity<Map<String, Object>> redeem(@RequestBody PinRequests.Redeem body, HttpServletRequest req) {
+        return redeemUnlockCode(sid(req), req.getHeader("X-Device-Id"), body);
+    }
+
+    @PostMapping("/unlock-codes")
+    ResponseEntity<Map<String, Object>> issue(@RequestBody PinRequests.IssueCode body, HttpServletRequest req) {
+        return issueUnlockCode(sid(req), req.getHeader("X-Device-Id"), body);
+    }
+
+    @PostMapping("/logout")
+    ResponseEntity<Map<String, Object>> logout(HttpServletRequest req) {
+        return logout(sid(req));
+    }
+
+    private String sid(HttpServletRequest req) {
+        return jwt.sidClaim(req.getHeader("Authorization"));
+    }
+}
+```
+
+| Body | Fields |
+| --- | --- |
+| `PinRequests.SetPin` | `oldPin` (`null` for the first PIN), `newPin` |
+| `PinRequests.Unlock` | `pin` |
+| `PinRequests.Redeem` | `code`, `newPin` |
+| `PinRequests.IssueCode` | `pin` (the admin's own), `targetTelegramId` |
+
+`status` answers `{"status": "unlocked" | "pin_required" | "pin_not_set" | "locked",
+"knownDevice": …, "lockedUntil": …}`, plus `deviceId` when the client sent none.
+The others answer `{"status": "ok"}`; `issueUnlockCode` answers
+`{"code": "…", "expiresInSeconds": 900}`. Errors use the codes of `PinError`:
+`session_invalid` 401, `pin_not_set` 409, `pin_already_set` 409, `pin_weak` 400,
+`pin_wrong` 401, `pin_locked` 423, `pin_required` 403, `unlock_not_allowed` 403,
+`unlock_code_invalid` 401.
+
+### PIN rules and locks
+
+A PIN is `length` digits (6 by default, configurable from 4 to 12). Refused: one
+repeated digit (`000000`), a straight run up or down (`123456`, `654321`,
+`890123`), a built-in list of popular PINs, and anything in `blocked-pins`. Only a
+bcrypt hash is stored (`hash: argon2` switches to argon2 and needs
+`org.bouncycastle:bcprov-jdk18on` on your classpath). Changing the PIN needs the
+old one.
+
+Wrong PINs lock, and a correct one resets the counter:
+
+| Wrong PINs in a row | Lock |
+| --- | --- |
+| 5 | 1 hour |
+| 5 more | 1 day |
+| 5 more | until an admin unlocks |
+
+The counter is per person, so a new session does not reset it, and concurrent
+attempts are all counted. A device whose window is already open keeps working
+while someone elsewhere trips the lock; new logins see the lock.
+
+### Admin unlock
+
+Recovery is a person, not a self-service form: an admin checks the user's
+identity outside Telegram (in person or by phone), issues a one-time code and
+reads it out.
+
+1. The admin calls `issueUnlockCode(adminSid, adminDeviceId, adminPin, targetTelegramId)`.
+   Their own PIN is asked again, then your `UnlockPolicy` decides.
+2. The code is 8 digits, valid 15 minutes, single use, burnt after 5 wrong
+   guesses; a new code replaces the previous one. Only its hash is stored.
+3. The user logs in through Telegram and calls `redeemUnlockCode(sid, deviceId, code, newPin)`.
+4. The lock is cleared, the new PIN is set, every other session of the user is
+   revoked and every window closed; the current device is unlocked.
+
+The library never decides who may unlock whom. Declare the rule:
+
+```java
+@Bean
+UnlockPolicy unlockPolicy(StaffDirectory staff, Clock clock) {
+    return (admin, target, history) -> {
+        if (!staff.isAbove(admin, target)) return false;
+        // one unlock per person per month at this level; above that, escalate
+        return history.findByTarget(target, clock.instant().minus(Duration.ofDays(30))).stream()
+                .noneMatch(e -> e.type() == PinAuditType.UNLOCKED && staff.sameLevel(e.actorTelegramId(), admin));
+    };
+}
+```
+
+Without an `UnlockPolicy` bean every request is refused, and nobody may unlock
+themselves. Top-level admins can unlock each other through the same policy.
+
+The journal (`PinAuditLog`, also `PinService.history(target, since)`) records
+every lock, permanent lock, issued code, unlock, PIN set or change, and bulk
+revocation: who, whom and when.
+
+### Persisting PINs with JPA
+
+Same pattern as the payment stores: subclass the mapped superclasses, declare the
+repositories, wire the stores.
+
+```java
+@Entity @Table(name = "pin_user")
+public class PinUser extends BasePinUser { }
+
+@Entity @Table(name = "pin_device", indexes = @Index(name = "ix_pin_device_user", columnList = "telegram_id"))
+public class PinDeviceEntity extends BasePinDevice { }
+
+@Entity @Table(name = "pin_session", indexes = @Index(name = "ix_pin_session_user", columnList = "telegram_id"))
+public class PinSessionEntity extends BasePinSession { }
+
+@Entity @Table(name = "pin_audit", indexes = {
+        @Index(name = "ix_pin_audit_target", columnList = "target_telegram_id, at"),
+        @Index(name = "ix_pin_audit_actor", columnList = "actor_telegram_id, at")})
+public class PinAuditEntity extends BasePinAuditEntry { }
+
+public interface PinUserRepository extends BasePinUserRepository<PinUser> { }
+public interface PinDeviceRepository extends BasePinDeviceRepository<PinDeviceEntity> { }
+public interface PinSessionRepository extends BasePinSessionRepository<PinSessionEntity> { }
+public interface PinAuditRepository extends BasePinAuditEntryRepository<PinAuditEntity> { }
+
+@Configuration
+class PinPersistenceConfig {
+    @Bean PinStore pinStore(PinUserRepository r, PlatformTransactionManager tx) {
+        return new JpaPinStore<>(r, PinUser::new, tx);
+    }
+    @Bean PinDeviceStore pinDeviceStore(PinDeviceRepository r, PlatformTransactionManager tx) {
+        return new JpaPinDeviceStore<>(r, PinDeviceEntity::new, tx);
+    }
+    @Bean PinSessionStore pinSessionStore(PinSessionRepository r, PlatformTransactionManager tx) {
+        return new JpaPinSessionStore<>(r, PinSessionEntity::new, tx);
+    }
+    @Bean PinAuditLog pinAuditLog(PinAuditRepository r) {
+        return new JpaPinAuditLog<>(r, PinAuditEntity::new);
+    }
+}
+```
+
+Every read-modify-write runs under `SELECT … FOR UPDATE`, so concurrent wrong
+PINs are all counted. With your own migrations, the columns are:
+
+- `pin_user`: `telegram_id bigint` PK, `pin_hash varchar(255)`, `pin_set_at`,
+  `failed_attempts int not null`, `locked_until`, `locked_permanently boolean not null`,
+  `unlock_code_hash varchar(255)`, `unlock_code_expires_at`, `unlock_code_attempts int not null`,
+  `unlock_code_issued_by bigint`;
+- `pin_device`: `id varchar(96)` PK (`"<telegramId>:<deviceHash>"`), `telegram_id bigint not null`,
+  `device_hash varchar(64) not null`, `first_seen_at`, `trusted_at`, `unlocked_at`, `last_active_at`;
+- `pin_session`: `sid_hash varchar(64)` PK, `telegram_id bigint not null`, `device_hash varchar(64)`,
+  `created_at not null`, `revoked_at`;
+- `pin_audit`: `id varchar(36)` PK, `type varchar(32) not null`, `actor_telegram_id bigint not null`,
+  `target_telegram_id bigint not null`, `at not null`, `detail varchar(255)`.
+
+Timestamps are `timestamp with time zone`. Expired sessions and ones revoked more
+than a day ago are purged on `cleanup-cron`.
+
+### Configuration
+
+| Property | Default | Purpose |
+| --- | --- | --- |
+| `telegram.auth.pin.enabled` | `false` | Opt-in switch |
+| `telegram.auth.pin.length` | `6` | PIN digits, 4..12 |
+| `telegram.auth.pin.hash` | `bcrypt` | `bcrypt` or `argon2` (needs BouncyCastle) |
+| `telegram.auth.pin.blocked-pins` | empty | PINs to refuse on top of the built-in list |
+| `telegram.auth.pin.idle-timeout` | `15m` | Window closes after this much inactivity |
+| `telegram.auth.pin.max-unlock-window` | `8h` | Window never lasts longer than this |
+| `telegram.auth.pin.session-ttl` | `30d` | A sid stops working this long after login |
+| `telegram.auth.pin.attempts-per-step` | `5` | Wrong PINs per lock step |
+| `telegram.auth.pin.lock-durations` | `1h,1d` | Lock per step; one step past the list locks until an admin unlocks |
+| `telegram.auth.pin.unlock-code-length` | `8` | Digits in an unlock code, 6..12 |
+| `telegram.auth.pin.unlock-code-ttl` | `15m` | Unlock code lifetime |
+| `telegram.auth.pin.unlock-code-max-attempts` | `5` | Wrong guesses before a code is burnt |
+| `telegram.auth.pin.cleanup-cron` | `0 17 * * * *` | Session purge schedule |
+| `telegram.auth.pin.filter.enabled` | `false` | Register `PinGateFilter` (needs a `PinSidResolver` bean) |
+| `telegram.auth.pin.filter.paths` | `/api/**` | Guarded paths |
+| `telegram.auth.pin.filter.exclude-paths` | empty | Never guarded |
+| `telegram.auth.pin.filter.device-header` | `X-Device-Id` | Header with the device id |
+| `telegram.auth.pin.filter.device-cookie` | `tg_device` | Cookie read when the header is absent |
+
+### Not yet
+
+Email recovery for top-level admins (a confirmed address, a reset with a 24-hour
+delay and a Telegram notice) is planned for a later release. Until then
+top-level admins unlock each other through `UnlockPolicy`.
+
 ## Status & roadmap
 
 > **MVP.** Long-polling transport, in-memory per-module event bus, single
@@ -2342,6 +2671,7 @@ is already registered. `TelegramBot` gains `sendInvoice`, `createInvoiceLink`,
 - [x] White-label tenant bots (opt-in): a long-poll runtime per managed bot, per-tenant rate limiting, startup restore, poll-failure budget. Single instance only.
 - [x] Telegram Stars payments (opt-in): invoices, subscriptions, refunds, reconciler, optional credits ledger.
 - [x] Mini App login (opt-in, mapped by your subclass): `POST /miniapp` verifies Telegram `initData` (HMAC, TTL, replay claim) and runs the approve handler. Single instance with the default replay store.
+- [x] PIN lock (opt-in): server-side unlock window per device, growing locks, admin-issued one-time unlock codes behind a host `UnlockPolicy`, journal, optional request filter. Email recovery for top-level admins is not built yet.
 - [ ] SSE & WebSocket transports.
 - [ ] Redis-backed event bus + multi-instance horizontal scaling (would also make in-flight login state survive failover).
 

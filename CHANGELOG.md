@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-15
+
+No breaking changes; the PIN lock is opt-in. See [PIN lock](README.md#pin-lock)
+and [Upgrading to 0.8.0](README.md#upgrading-to-080).
+
+### Added
+- **PIN lock** (`telegram.auth.pin.enabled=true`): a PIN on top of the Telegram
+  login, so a stolen Telegram account alone no longer opens the host app.
+  `PinService.openSession(telegramId)` issues a `sid` for the host's own token;
+  `check(sid, deviceId)` answers `UNLOCKED`, `PIN_REQUIRED`, `PIN_NOT_SET`,
+  `LOCKED` or `SESSION_INVALID`. The unlock window is server-side per person and
+  device: 15 min idle, 8 h at most; `logout` and `revokeAllSessions` close it;
+  `confirm` asks for the PIN again for critical actions.
+- **PIN rules and locks:** 6 digits by default (4..12), no repeated digit, no
+  straight runs, no popular PINs (plus `blocked-pins`); bcrypt by default, argon2
+  optional. 5 wrong PINs lock for 1 h, 5 more for 1 day, 5 more until an admin
+  unlocks; the counter is per person and atomic.
+- **Admin unlock:** `issueUnlockCode` (admin re-enters their PIN, the host's
+  `UnlockPolicy` decides, deny-all by default) and `redeemUnlockCode` (8 digits,
+  15 min, single use, 5 guesses; clears the lock, sets a new PIN, revokes every
+  other session).
+- **Journal** `PinAuditLog`: locks, issued codes, unlocks, PIN set/change,
+  revocations.
+- Stores `PinStore`, `PinDeviceStore`, `PinSessionStore`, `PinAuditLog` with
+  in-memory defaults and JPA implementations on `BasePinUser`, `BasePinDevice`,
+  `BasePinSession`, `BasePinAuditEntry`.
+- `PinGateFilter` (opt-in, `telegram.auth.pin.filter.enabled`, needs a
+  `PinSidResolver` bean) and `AbstractPinController` with ready response bodies.
+- New dependency: `org.springframework.security:spring-security-crypto`.
+
 ## [0.7.0] - 2026-11-13
 
 No breaking changes; Mini App login is opt-in. See
