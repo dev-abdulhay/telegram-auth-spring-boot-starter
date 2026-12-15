@@ -313,37 +313,49 @@ public class PinService {
 
     // ---------------------------------------------------------------- internals
 
-    private enum Verdict { OK, WRONG, LOCKED_NOW, LOCKED, NOT_SET }
+    private enum Verdict { OK, WRONG, LOCKED_NOW, LOCKED, NOT_SET, STALE }
 
     private record Outcome(Verdict verdict, Instant lockedUntil, boolean permanent) {}
 
-    /** Checks the PIN, counting wrong ones and locking per the configured steps. */
+    /**
+     * Checks the PIN, counting wrong ones and locking per the configured steps. bcrypt runs
+     * before the person's row is taken, so slow hashing never holds a lock or a DB connection;
+     * the row is then judged only if the PIN did not change meanwhile.
+     */
     private void verify(long telegramId, String pin, Instant now) {
-        if (!pins.find(telegramId).map(PinRecord::hasPin).orElse(false)) {
-            throw new PinException(PinError.PIN_NOT_SET);
-        }
         int per = props.getAttemptsPerStep();
         List<Duration> steps = props.getLockDurations();
-        Outcome o = pins.update(telegramId, r -> {
-            if (!r.hasPin()) return new Outcome(Verdict.NOT_SET, null, false);
-            if (r.isLocked(now)) return new Outcome(Verdict.LOCKED, r.getLockedUntil(), r.isLockedPermanently());
-            if (pin != null && hasher.matches(pin, r.getPinHash())) {
-                r.clearLock();
-                return new Outcome(Verdict.OK, null, false);
+        Outcome o;
+        do {
+            PinRecord seen = pins.find(telegramId).filter(PinRecord::hasPin)
+                    .orElseThrow(() -> new PinException(PinError.PIN_NOT_SET));
+            if (seen.isLocked(now)) {
+                throw new PinException(PinError.PIN_LOCKED, seen.isLockedPermanently() ? null : seen.getLockedUntil());
             }
-            r.setFailedAttempts(r.getFailedAttempts() + 1);
-            if (r.getFailedAttempts() % per != 0) return new Outcome(Verdict.WRONG, null, false);
-            int step = r.getFailedAttempts() / per;
-            if (step <= steps.size()) {
-                r.setLockedUntil(now.plus(steps.get(step - 1)));
-                return new Outcome(Verdict.LOCKED_NOW, r.getLockedUntil(), false);
-            }
-            r.setLockedPermanently(true);
-            r.setLockedUntil(null);
-            return new Outcome(Verdict.LOCKED_NOW, null, true);
-        });
+            String seenHash = seen.getPinHash();
+            boolean match = pin != null && hasher.matches(pin, seenHash);
+            o = pins.update(telegramId, r -> {
+                if (!r.hasPin()) return new Outcome(Verdict.NOT_SET, null, false);
+                if (r.isLocked(now)) return new Outcome(Verdict.LOCKED, r.getLockedUntil(), r.isLockedPermanently());
+                if (!seenHash.equals(r.getPinHash())) return new Outcome(Verdict.STALE, null, false);
+                if (match) {
+                    r.clearLock();
+                    return new Outcome(Verdict.OK, null, false);
+                }
+                r.setFailedAttempts(r.getFailedAttempts() + 1);
+                if (r.getFailedAttempts() % per != 0) return new Outcome(Verdict.WRONG, null, false);
+                int step = r.getFailedAttempts() / per;
+                if (step <= steps.size()) {
+                    r.setLockedUntil(now.plus(steps.get(step - 1)));
+                    return new Outcome(Verdict.LOCKED_NOW, r.getLockedUntil(), false);
+                }
+                r.setLockedPermanently(true);
+                r.setLockedUntil(null);
+                return new Outcome(Verdict.LOCKED_NOW, null, true);
+            });
+        } while (o.verdict() == Verdict.STALE);
         switch (o.verdict()) {
-            case OK -> { }
+            case OK, STALE -> { }
             case NOT_SET -> throw new PinException(PinError.PIN_NOT_SET);
             case WRONG -> throw new PinException(PinError.PIN_WRONG);
             case LOCKED -> throw new PinException(PinError.PIN_LOCKED, o.permanent() ? null : o.lockedUntil());

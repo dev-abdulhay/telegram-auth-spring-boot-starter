@@ -103,4 +103,24 @@ class PinGateFilterTest {
         assertThat(call("/public/info", null, null).getStatus()).isEqualTo(200);
         assertThat(call("/api/pin/unlock", null, null).getStatus()).isEqualTo(200);
     }
+
+    @Test
+    void corsPreflightPassesWithoutASid() throws Exception {
+        MockHttpServletRequest req = new MockHttpServletRequest("OPTIONS", "/api/orders");
+        req.addHeader("Origin", "https://app.example");
+        req.addHeader("Access-Control-Request-Method", "POST");
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+        filter.doFilter(req, res, chain);
+        assertThat(res.getStatus()).isEqualTo(200);
+        assertThat(chain.getRequest()).isNotNull();
+    }
+
+    @Test
+    void plainOptionsIsStillGuarded() throws Exception {
+        MockHttpServletRequest req = new MockHttpServletRequest("OPTIONS", "/api/orders");
+        MockHttpServletResponse res = new MockHttpServletResponse();
+        filter.doFilter(req, res, new MockFilterChain());
+        assertThat(res.getStatus()).isEqualTo(401);
+    }
 }

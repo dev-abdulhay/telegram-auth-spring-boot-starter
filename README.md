@@ -2442,7 +2442,8 @@ when there is no sid at all, so tokens issued before the PIN was switched on
 cannot slip past), `pin_required` 403, `pin_not_set` 409, `pin_locked` 423 with
 `lockedUntil` for a temporary lock. With the filter on, the PIN is mandatory for
 everyone reaching a guarded path. A passed request carries its `PinCheck` in the
-`PinGateFilter.ATTRIBUTE` request attribute.
+`PinGateFilter.ATTRIBUTE` request attribute. CORS preflight requests (`OPTIONS` with
+`Access-Control-Request-Method`) carry no credentials and always pass.
 
 ### The PIN screens
 

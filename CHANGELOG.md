@@ -33,6 +33,8 @@ and [Upgrading to 0.8.0](README.md#upgrading-to-080).
   `BasePinSession`, `BasePinAuditEntry`.
 - `PinGateFilter` (opt-in, `telegram.auth.pin.filter.enabled`, needs a
   `PinSidResolver` bean) and `AbstractPinController` with ready response bodies.
+  The filter lets CORS preflights through; the PIN is hashed before the person's
+  row is locked, so slow bcrypt never holds a DB connection.
 - New dependency: `org.springframework.security:spring-security-crypto`.
 
 ## [0.7.0] - 2026-11-13

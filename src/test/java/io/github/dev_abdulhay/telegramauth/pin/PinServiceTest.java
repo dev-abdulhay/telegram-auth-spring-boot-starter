@@ -472,4 +472,66 @@ class PinServiceTest {
         }
         throw new AssertionError("expected PIN_LOCKED");
     }
+
+    /** Store that marks the thread while it holds a person's row. */
+    static final class FlaggingPinStore implements PinStore {
+        final PinStore inner = new InMemoryPinStore();
+        final ThreadLocal<Boolean> inUpdate = ThreadLocal.withInitial(() -> false);
+
+        @Override public java.util.Optional<PinRecord> find(long id) { return inner.find(id); }
+
+        @Override public <T> T update(long id, java.util.function.Function<PinRecord, T> change) {
+            inUpdate.set(true);
+            try {
+                return inner.update(id, change);
+            } finally {
+                inUpdate.set(false);
+            }
+        }
+    }
+
+    /** bcrypt with a hook that runs before each match. */
+    static final class HookedHasher implements PinHasher {
+        final PinHasher inner = new SpringCryptoPinHasher(new BCryptPasswordEncoder(4));
+        Runnable beforeMatch = () -> { };
+
+        @Override public String hash(String raw) { return inner.hash(raw); }
+
+        @Override public boolean matches(String raw, String hash) {
+            beforeMatch.run();
+            return inner.matches(raw, hash);
+        }
+    }
+
+    @Test
+    void pinIsCheckedWithoutHoldingThePersonsRow() {
+        FlaggingPinStore flagging = new FlaggingPinStore();
+        HookedHasher hasher = new HookedHasher();
+        hasher.beforeMatch = () -> assertThat(flagging.inUpdate.get()).as("bcrypt inside the row lock").isFalse();
+        service = new PinService(flagging, devices, sessions, audit, policy, hasher, props, tokens, clock);
+        String sid = loggedInWithPin(USER);
+
+        service.unlock(sid, device, PIN);
+        assertThat(errorOf(() -> service.unlock(sid, device, OTHER_PIN))).isEqualTo(PinError.PIN_WRONG);
+        service.confirm(sid, device, PIN);
+    }
+
+    @Test
+    void aPinChangedDuringTheCheckIsJudgedAgainstTheNewOne() {
+        HookedHasher hasher = new HookedHasher();
+        service = new PinService(pins, devices, sessions, audit, policy, hasher, props, tokens, clock);
+        String sid = loggedInWithPin(USER);
+        String newHash = hasher.hash(OTHER_PIN);
+        boolean[] changed = {false};
+        hasher.beforeMatch = () -> {
+            if (!changed[0]) {
+                changed[0] = true;
+                pins.update(USER, r -> { r.setPinHash(newHash); return null; });
+            }
+        };
+
+        assertThat(errorOf(() -> service.unlock(sid, device, PIN))).isEqualTo(PinError.PIN_WRONG);
+        assertThat(pins.find(USER).orElseThrow().getFailedAttempts()).isEqualTo(1);
+        service.unlock(sid, device, OTHER_PIN);
+    }
 }

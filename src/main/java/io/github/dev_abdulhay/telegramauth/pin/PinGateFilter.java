@@ -6,6 +6,7 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.util.AntPathMatcher;
+import org.springframework.web.cors.CorsUtils;
 import org.springframework.web.util.UrlPathHelper;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -39,6 +40,9 @@ public class PinGateFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
+        // A browser sends CORS preflights without credentials; answering them 401 breaks every
+        // cross-origin call. They reach no handler, so letting them through exposes nothing.
+        if (CorsUtils.isPreFlightRequest(request)) return true;
         // Decoded, without ;params, slashes collapsed: the path MVC routes on. Matching the raw
         // URI would let /%61pi/orders or /api;x/orders skip the filter yet reach /api/orders.
         String path = PATHS.getPathWithinApplication(request).replaceAll("/{2,}", "/");
