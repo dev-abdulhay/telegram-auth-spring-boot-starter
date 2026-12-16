@@ -77,9 +77,9 @@ for free; override a method to change the behaviour.
 implementation("io.github.dev-abdulhay:telegram-auth-spring-boot-starter:0.9.0")
 ```
 
-**Supported versions:** Java 17+, Spring Boot 3.3+ and Spring Boot 4.0. One jar
+**Supported versions:** Java 17+, Spring Boot 3.3+ and Spring Boot 4.0+. One jar
 covers both; CI tests it on Boot 3.3.5 and 3.5.16 (JDK 17) and on Boot 4.0.10
-(JDK 25), and starts a Boot 4 + Java 25 app with it
+and 4.1.3 (JDK 25), and starts a Boot 4 + Java 25 app with it
 ([`examples/boot4-smoke`](examples/boot4-smoke)).
 
 Then enable the starter:
@@ -698,7 +698,7 @@ No breaking changes: the public API, the `telegram.*` properties and the
 schema are the same as in 0.8.0. What changed:
 
 - **Spring Boot 4 support.** The same jar now runs on Spring Boot 3.3+ and on
-  Spring Boot 4.0. The starter's auto-configuration is still ordered after
+  Spring Boot 4.0+ (tested on 4.0 and 4.1). The starter's auto-configuration is still ordered after
   Hibernate and Spring Data JPA; it now names those classes by their Boot 3
   and Boot 4 names, because Boot 4 moved them to new modules.
 - **Jackson 2 is a declared dependency.** The starter parses Telegram updates
