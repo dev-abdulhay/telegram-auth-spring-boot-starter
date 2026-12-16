@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is loosely based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - Unreleased
+
+No breaking changes on Spring Boot 3: the public API, `telegram.*` properties and
+schema are unchanged. See [Upgrading to 0.9.0](README.md#upgrading-to-090).
+
+### Added
+- **Spring Boot 4 support.** One jar runs on Spring Boot 3.3+ and Spring Boot
+  4.0+ (Java 17+). CI builds and tests on Boot 3.3.5 and 3.5.16 (JDK 17) and
+  Boot 4.0.10 and 4.1.3 (JDK 25), and starts a Java 25 app with the released
+  jar on Boot 4.0.10 and 4.1.3 (`examples/boot4-smoke`).
+
+### Changed
+- `TelegramAuthAutoConfiguration` is ordered after Hibernate and Spring Data JPA
+  by class name (`afterName`), listing both the Boot 3 and the Boot 4 names. The
+  former class literals failed to load on Boot 4, where those classes moved.
+- `com.fasterxml.jackson.core:jackson-databind` (Jackson 2) is now a declared
+  compile dependency, version managed by the host's Spring Boot BOM. Boot 4
+  ships Jackson 3, so the starter can no longer rely on the web starter to
+  bring Jackson 2.
+- Tests use `wiremock-standalone` (shaded Jetty) instead of `wiremock-jetty12`,
+  so the same tests run with Boot 3's Jetty 12.0 and Boot 4's Jetty 12.1.
+
 ## [0.8.0] - 2026-12-15
 
 No breaking changes; the PIN lock is opt-in. See [PIN lock](README.md#pin-lock)

@@ -8,9 +8,9 @@ import io.github.dev_abdulhay.telegramauth.entity.BaseTelegramUser;
 import io.github.dev_abdulhay.telegramauth.miniapp.InMemoryInitDataReplayStore;
 import io.github.dev_abdulhay.telegramauth.miniapp.InitDataReplayStore;
 import io.github.dev_abdulhay.telegramauth.miniapp.MiniAppTestSigner;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -21,6 +21,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -39,7 +40,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(classes = DemoApp.class, webEnvironment = SpringBootTest.WebEnvironment.MOCK)
-@AutoConfigureMockMvc
 @Import(MiniAppControllerTest.ReplayStoreConfig.class)
 @TestPropertySource(properties = {
         "telegram.auth.enabled=true",
@@ -78,7 +78,16 @@ class MiniAppControllerTest {
     /** {@link DemoTgConfig}'s bot token. */
     private static final String BOT_TOKEN = "TEST";
 
-    @Autowired MockMvc mvc;
+    // Built by hand rather than with @AutoConfigureMockMvc: that annotation moved to
+    // another module and package in Spring Boot 4, and this suite runs on both.
+    @Autowired WebApplicationContext context;
+    MockMvc mvc;
+
+    @BeforeEach
+    void buildMockMvc() {
+        mvc = MockMvcBuilders.webAppContextSetup(context).build();
+    }
+
     @Autowired DemoUserRepository users;
     @Autowired DemoSessionService sessionService;
     @Autowired DemoUserService userService;

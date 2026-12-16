@@ -10,8 +10,6 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.boot.autoconfigure.data.jpa.JpaRepositoriesAutoConfiguration;
-import org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -23,7 +21,14 @@ import java.time.Clock;
  * type-agnostic infrastructure; per-type beans (entities, repositories,
  * services, controllers, {@code TelegramBotModule}) are declared by the host.
  */
-@AutoConfiguration(after = {HibernateJpaAutoConfiguration.class, JpaRepositoriesAutoConfiguration.class})
+// Names, not class literals: Spring Boot 4 moved both classes to new modules and
+// packages, and a literal of either version breaks the build or the startup on the
+// other. A name that is not on the classpath is ignored. First pair: Boot 3, second: Boot 4.
+@AutoConfiguration(afterName = {
+        "org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration",
+        "org.springframework.boot.autoconfigure.data.jpa.JpaRepositoriesAutoConfiguration",
+        "org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration",
+        "org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration"})
 @ConditionalOnProperty(prefix = "telegram.auth", name = "enabled", havingValue = "true")
 @EnableConfigurationProperties(TelegramAuthProperties.class)
 @EnableScheduling

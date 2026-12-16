@@ -1,5 +1,25 @@
 # Решения
 
+## 2026-12-16 · Spring Boot 3 и 4 одним jar (0.9.0)
+
+- **Один jar, собранный на Boot 3.3.5 / `release=17`, без веток по версии в коде.** Порядок
+  авто-конфигурации задан через `afterName` с именами Boot 3 и Boot 4 (проверены по jar 4.0.10:
+  `org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration`,
+  `org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration`);
+  отсутствующее имя игнорируется.
+- **Остаёмся на Jackson 2, объявляем `jackson-databind` сами, без версии.** Jackson 2 типы
+  (`JsonNode`) в публичном API; переход на Jackson 3 сломал бы Boot 3. Версию даёт BOM хоста:
+  Boot 3 — `jackson-bom`, Boot 4 — `jackson-2-bom`.
+- **`FilterRegistrationBean` не трогаем** — в Boot 4 он в том же пакете
+  (`org.springframework.boot.web.servlet`, jar `spring-boot`).
+- **Профили `boot3`/`boot4` не понадобились.** Единственное расхождение тестов — Jetty
+  (12.0 vs 12.1) у WireMock; `wiremock-standalone` с затенённым Jetty работает на обоих.
+  `@AutoConfigureMockMvc` (переехал в Boot 4) заменён на `MockMvcBuilders.webAppContextSetup`.
+- **Smoke-приложение без `spring-boot-starter-parent`, с импортом BOM по свойству
+  `spring-boot.version`.** Версию parent нельзя задать свойством, а CI гоняет приложение на
+  4.0.10 и 4.1.3 одной командой с `-Dspring-boot.version`. Плагины compiler/surefire
+  зафиксированы явно, раз parent их больше не даёт.
+
 ## 2026-12-15 · PIN-код (0.8.0), по документу «PIN-код в Telegram auth lib — решения»
 
 - **Окно разблокировки хранит библиотека, по `sid`** (решение пользователя). Библиотека выдаёт
