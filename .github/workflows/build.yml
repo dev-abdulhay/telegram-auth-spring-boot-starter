@@ -43,8 +43,12 @@ jobs:
   # Spring Boot 4 + Java 25 application: the context starts and the starter's
   # auto-configurations load after the Boot 4 JPA ones.
   boot4-smoke:
-    name: Boot 4 + Java 25 smoke app
+    name: Smoke app on Boot ${{ matrix.spring-boot }} / JDK 25
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        spring-boot: ['4.0.10', '4.1.3']
     steps:
       - uses: actions/checkout@v4
 
@@ -61,4 +65,4 @@ jobs:
         run: JAVA_HOME="$JAVA_HOME_17_X64" mvn -B -ntp clean install -DskipTests
 
       - name: Verify the smoke app (JDK 25)
-        run: mvn -B -ntp -f examples/boot4-smoke/pom.xml clean verify
+        run: mvn -B -ntp -f examples/boot4-smoke/pom.xml clean verify -Dspring-boot.version=${{ matrix.spring-boot }}

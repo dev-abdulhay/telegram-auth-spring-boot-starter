@@ -79,7 +79,7 @@ implementation("io.github.dev-abdulhay:telegram-auth-spring-boot-starter:0.9.0")
 
 **Supported versions:** Java 17+, Spring Boot 3.3+ and Spring Boot 4.0+. One jar
 covers both; CI tests it on Boot 3.3.5 and 3.5.16 (JDK 17) and on Boot 4.0.10
-and 4.1.3 (JDK 25), and starts a Boot 4 + Java 25 app with it
+and 4.1.3 (JDK 25), and starts a Java 25 app with it on Boot 4.0.10 and 4.1.3
 ([`examples/boot4-smoke`](examples/boot4-smoke)).
 
 Then enable the starter:

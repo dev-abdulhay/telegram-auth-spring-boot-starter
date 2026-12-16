@@ -15,6 +15,10 @@
 - **Профили `boot3`/`boot4` не понадобились.** Единственное расхождение тестов — Jetty
   (12.0 vs 12.1) у WireMock; `wiremock-standalone` с затенённым Jetty работает на обоих.
   `@AutoConfigureMockMvc` (переехал в Boot 4) заменён на `MockMvcBuilders.webAppContextSetup`.
+- **Smoke-приложение без `spring-boot-starter-parent`, с импортом BOM по свойству
+  `spring-boot.version`.** Версию parent нельзя задать свойством, а CI гоняет приложение на
+  4.0.10 и 4.1.3 одной командой с `-Dspring-boot.version`. Плагины compiler/surefire
+  зафиксированы явно, раз parent их больше не даёт.
 
 ## 2026-12-15 · PIN-код (0.8.0), по документу «PIN-код в Telegram auth lib — решения»
 

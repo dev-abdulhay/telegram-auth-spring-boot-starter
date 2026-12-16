@@ -13,8 +13,8 @@ schema are unchanged. See [Upgrading to 0.9.0](README.md#upgrading-to-090).
 ### Added
 - **Spring Boot 4 support.** One jar runs on Spring Boot 3.3+ and Spring Boot
   4.0+ (Java 17+). CI builds and tests on Boot 3.3.5 and 3.5.16 (JDK 17) and
-  Boot 4.0.10 and 4.1.3 (JDK 25), and starts a Boot 4 + Java 25 app with the released
-  jar (`examples/boot4-smoke`).
+  Boot 4.0.10 and 4.1.3 (JDK 25), and starts a Java 25 app with the released
+  jar on Boot 4.0.10 and 4.1.3 (`examples/boot4-smoke`).
 
 ### Changed
 - `TelegramAuthAutoConfiguration` is ordered after Hibernate and Spring Data JPA
