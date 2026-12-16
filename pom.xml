@@ -7,7 +7,7 @@
 
     <groupId>io.github.dev-abdulhay</groupId>
     <artifactId>telegram-auth-spring-boot-starter</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
     <packaging>jar</packaging>
 
     <name>telegram-auth-spring-boot-starter</name>
@@ -106,6 +106,18 @@
             <artifactId>spring-boot-starter-validation</artifactId>
             <scope>provided</scope>
         </dependency>
+        <!--
+            Jackson 2, compile scope. The library parses Telegram updates with its own
+            Jackson 2 ObjectMapper. Spring Boot 3 brings it with the web starter, but
+            Spring Boot 4 brings Jackson 3 (tools.jackson) instead, so without this
+            line the classes would be missing on Boot 4. No version: both Boot 3 and
+            Boot 4 BOMs manage com.fasterxml.jackson.core (Boot 4 via jackson-2-bom),
+            so the host's Boot version picks it and nothing conflicts.
+        -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
         <!-- PIN hashing (bcrypt / argon2); compile scope so hosts get it transitively. -->
         <dependency>
             <groupId>org.springframework.security</groupId>
@@ -129,15 +141,17 @@
             <scope>test</scope>
         </dependency>
         <!--
-            wiremock-jetty12 (not plain `wiremock`), so its Jetty stack matches the
-            Jetty 12 Spring Boot's BOM manages — avoids a split Jetty version stack
-            in this pom's own dependency tree and in any host that imports this pom
-            as a BOM. Not managed by the Spring Boot BOM, so the version is pinned.
+            wiremock-standalone: Jetty is shaded and relocated inside the jar, so it
+            does not depend on the Jetty version the Spring Boot BOM manages. Boot 3
+            manages Jetty 12.0 and Boot 4 manages Jetty 12.1, and no single
+            wiremock-jetty12 release runs on both. It also keeps Jetty out of this
+            pom's dependency tree. Not managed by the Spring Boot BOM, so the version
+            is pinned.
         -->
         <dependency>
             <groupId>org.wiremock</groupId>
-            <artifactId>wiremock-jetty12</artifactId>
-            <version>3.9.1</version>
+            <artifactId>wiremock-standalone</artifactId>
+            <version>3.13.3</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

@@ -67,15 +67,20 @@ for free; override a method to change the behaviour.
 <dependency>
     <groupId>io.github.dev-abdulhay</groupId>
     <artifactId>telegram-auth-spring-boot-starter</artifactId>
-    <version>0.8.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
 
 **Gradle (Kotlin DSL):**
 
 ```kotlin
-implementation("io.github.dev-abdulhay:telegram-auth-spring-boot-starter:0.8.0")
+implementation("io.github.dev-abdulhay:telegram-auth-spring-boot-starter:0.9.0")
 ```
+
+**Supported versions:** Java 17+, Spring Boot 3.3+ and Spring Boot 4.0. One jar
+covers both; CI tests it on Boot 3.3.5 and 3.5.16 (JDK 17) and on Boot 4.0.10
+(JDK 25), and starts a Boot 4 + Java 25 app with it
+([`examples/boot4-smoke`](examples/boot4-smoke)).
 
 Then enable the starter:
 
@@ -86,6 +91,10 @@ telegram:
     cleanup-cron: "0 */5 * * * *"  # optional — expired-session sweep schedule
 ```
 
+> **Upgrading to 0.9.0?** Nothing to do on Spring Boot 3. It adds Spring Boot 4
+> support and declares Jackson 2 (`jackson-databind`) as its own dependency. See
+> [Upgrading to 0.9.0](#upgrading-to-090).
+>
 > **Upgrading to 0.8.0?** Nothing to do; the PIN lock is opt-in. The starter now
 > brings `spring-security-crypto` with it. See [Upgrading to 0.8.0](#upgrading-to-080).
 >
@@ -682,6 +691,27 @@ plus optional `bot(…)` / `eventBus(…)` overrides.
 > confirmation step **widens this window**: an entry must now survive from the
 > contact step all the way to the final number, rather than to ✅. Override the
 > `on*` methods with a shared store if a mid-flow handover has to survive intact.
+
+## Upgrading to 0.9.0
+
+No breaking changes: the public API, the `telegram.*` properties and the
+schema are the same as in 0.8.0. What changed:
+
+- **Spring Boot 4 support.** The same jar now runs on Spring Boot 3.3+ and on
+  Spring Boot 4.0. The starter's auto-configuration is still ordered after
+  Hibernate and Spring Data JPA; it now names those classes by their Boot 3
+  and Boot 4 names, because Boot 4 moved them to new modules.
+- **Jackson 2 is a declared dependency.** The starter parses Telegram updates
+  with Jackson 2 (`com.fasterxml.jackson.databind`), and command handlers and
+  `TelegramBotModule` callbacks still receive a Jackson 2 `JsonNode`. Spring
+  Boot 3 brought Jackson 2 with its web starter; Spring Boot 4 brings Jackson 3
+  (`tools.jackson`) instead, so the starter now depends on
+  `com.fasterxml.jackson.core:jackson-databind` itself. It has no version of its
+  own: your Spring Boot BOM picks it (Boot 4 manages Jackson 2 through
+  `jackson-2-bom`). On Boot 4 both Jacksons sit side by side; your REST
+  responses are still written by Boot's Jackson 3.
+- On Spring Boot 4, use `spring-boot-starter-webmvc` (or the older
+  `spring-boot-starter-web`) and `spring-boot-starter-data-jpa` as usual.
 
 ## Upgrading to 0.8.0
 
